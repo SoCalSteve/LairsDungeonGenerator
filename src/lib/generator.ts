@@ -1,0 +1,1547 @@
+/**
+ * Lairs random map generator
+ *
+ * Coordinates:
+ *  - Rows:    A–H  (y index 0–7, A = top)
+ *  - Columns: 1–6  (x index 0–5, 1 = left)
+ *
+ * A Cell is [colIndex, rowIndex] (both 0-based).
+ * A regular Wall is a canonical pair [Cell, Cell] with the lesser cell first.
+ */
+
+export const WIDTH = 6;
+export const STD_HEIGHT = 6;
+export const DEEP_HEIGHT = 8;
+export const ALL_COLUMNS = "ABCDEFGH";
+
+export const MONSTER_TYPES = ["BLOB", "TANGLETHORN", "AUTOFLAIL", "GOLEM", "MOB", "HULK", "SAW", "CACTI", "GOB", "HOUND", "CARPET", "BAT", "POT"] as const;
+export const TRAP_TYPES = ["PIT", "BLINK", "SWARM", "WALLS", "MAD", "FLARE", "HOWL", "SPORE", "SNARE", "SIREN"] as const;
+export const TERRAIN_TYPES = ["CHASM", "FLOOD", "LAVA", "MIST"] as const;
+export const BOSS_TYPES = ["BKING", "VOID", "CHRONO", "PEDE"] as const;
+
+export type MonsterType = typeof MONSTER_TYPES[number];
+export type TrapType = typeof TRAP_TYPES[number];
+export type TerrainType = typeof TERRAIN_TYPES[number];
+export type BossType = typeof BOSS_TYPES[number];
+
+export type Cell = readonly [number, number];
+export type Wall = readonly [Cell, Cell];
+
+export type FeatureCategory = "START" | "GOAL" | "HAZARD" | "FEATURE";
+export type GoalType = "EXIT" | "TREASURE" | "CHALLENGE" | "KEY" | "BOSS" | "BURROW" | "GEAR";
+export type HazardType = "MONSTER" | "TRAP" | "TERRAIN";
+export type ObjectCategory = FeatureCategory;
+export type ObjectSubtype = "START" | GoalType | HazardType | "WARD";
+export type ChallengeType = "DART" | "MIRROR" | "OOZE";
+export type SpecificType = string;
+
+export const FEATURES = {
+  START: ["START"],
+  GOAL: ["EXIT", "TREASURE", "CHALLENGE", "KEY", "BOSS", "BURROW", "GEAR"],
+  HAZARD: ["MONSTER", "TRAP", "TERRAIN"],
+} as const;
+
+export interface MapObject {
+  category: ObjectCategory;
+  subtype: ObjectSubtype;
+  specificType: SpecificType;
+  name: string;
+}
+
+export type ChestDifficulty = "RANDOM" | "EASY" | "MEDIUM" | "HARD" | "BRUTAL";
+export type ChestSpread = "BALANCED" | "SWINGY";
+export type ChallengeSelection = "NONE" | "RANDOM" | ChallengeType;
+export type WeirdWallSelection = "NONE" | "SECRET" | "PORTCULLIS" | "GATE_KEY";
+export type WeirdWallType = "SECRET" | "PORTCULLIS" | "GATE" | "VEIL";
+export type BossSelection = "NONE" | "RANDOM" | BossType;
+export type TerrainSelection = "RANDOM" | "Chasm" | "Flood" | "Lava" | "Mist" | TerrainType;
+
+export interface ChestDifficultyScore {
+  cell: Cell;
+  name: string;
+  distance: number;
+  turns: number;
+  routeWallPressure: number;
+  nearbyEmptyScrounge: number;
+  routeHazards: number;
+  score: number;
+  explanation: string;
+}
+
+export interface ChestDifficultySummary {
+  requested: ChestDifficulty;
+  achieved: ChestDifficulty;
+  average: number;
+  easiest: number;
+  hardest: number;
+  spread: number;
+  downgraded: boolean;
+  notice: string | null;
+}
+
+export interface GeneratedMap {
+  objects: Map<string, MapObject>;
+  walls: Set<string>;
+  weirdWalls: Map<string, WeirdWallType>;
+  linePaths: Map<string, Cell[]>;
+  attempts: number;
+  seed: number | null;
+  height: number;
+  progressionLevel: ProgressionLevel;
+  kickstarterEnabled: boolean;
+  challengeType: ChallengeSelection;
+  terrainEnabled: boolean;
+  terrainTypes: string[];
+  weirdWallsSelection: WeirdWallSelection;
+  bossMonster: BossSelection;
+  biggerDungeons: boolean;
+  chestDifficulty: ChestDifficulty;
+  requestedChestDifficulty: ChestDifficulty;
+  chestSpread: ChestSpread;
+  chestDifficultyScores: ChestDifficultyScore[];
+  chestDifficultySummary: ChestDifficultySummary;
+  blinkGuardedGoals: Map<string, string>;
+}
+
+export interface GenerateOptions {
+  seed?: number | null;
+  monsterTypes?: string[];
+  trapTypes?: string[];
+  minWalls?: number;
+  maxWalls?: number;
+  exactWalls?: number | null;
+  maxAttempts?: number;
+  deeperDungeon?: boolean;
+  biggerDungeons?: boolean;
+  progressionLevel?: ProgressionLevel;
+  kickstarterEnabled?: boolean;
+  challengeType?: ChallengeSelection;
+  terrainEnabled?: boolean;
+  terrainTypes?: string[];
+  weirdWalls?: WeirdWallSelection | string;
+  bossMonster?: BossSelection | string;
+  chestDifficulty?: ChestDifficulty;
+  chestSpread?: ChestSpread;
+}
+
+// ─── Box/Envelope Progression ─────────────────────────────────────────────────
+
+export const PROGRESSION_ORDER = [
+  "BASE", "1", "A", "B", "2", "C", "D", "3", "E", "F", "4", "VAULT", "DEEPER",
+] as const;
+export type ProgressionLevel = typeof PROGRESSION_ORDER[number];
+
+export function progressionLabel(level: ProgressionLevel): string {
+  switch (level) {
+    case "BASE": return "Base Game";
+    case "VAULT": return "Vault";
+    case "DEEPER": return "Deeper";
+    case "1":
+    case "2":
+    case "3":
+    case "4": return `Box ${level}`;
+    default: return `Envelope ${level}`;
+  }
+}
+
+export function isProgressionAtLeast(level: ProgressionLevel, target: ProgressionLevel): boolean {
+  return PROGRESSION_ORDER.indexOf(level) >= PROGRESSION_ORDER.indexOf(target);
+}
+
+export type UnlockIntroduction = {
+  monsters?: MonsterType[];
+  traps?: TrapType[];
+  mechanics?: string[];
+  challenges?: ChallengeType[];
+  note?: string;
+};
+
+export const UNLOCK_INTRODUCTIONS: Record<ProgressionLevel, UnlockIntroduction> = {
+  BASE: { mechanics: ["Base map generation", "Three monsters", "Three traps", "One exit", "Three chests"] },
+  "1": { monsters: ["TANGLETHORN"], mechanics: ["Know-How cubes", "Junk cards", "SCROUNGE rule"] },
+  A: { traps: ["BLINK"], mechanics: ["Appraise rule"] },
+  B: { mechanics: ["Scavenge rule"] },
+  "2": { monsters: ["AUTOFLAIL"], mechanics: ["Drawn cubes", "Adaptation rule"] },
+  C: { mechanics: ["Charge rule"] },
+  D: { traps: ["SWARM"] },
+  "3": { monsters: ["GOLEM"], traps: ["WALLS"], mechanics: ["Guile cubes", "Sneak rule", "Box 3+ hazard choices must be unique"] },
+  E: { traps: ["MAD"], mechanics: ["Engaging status"] },
+  F: { mechanics: ["Recover rule", "Improvise rule"] },
+  "4": { monsters: ["MOB", "HULK"], mechanics: ["Monster Dice rule"] },
+  VAULT: {
+    monsters: ["SAW", "CACTI", "GOB", "HOUND", "CARPET", "BAT", "POT"],
+    traps: ["FLARE", "HOWL", "SPORE", "SNARE", "SIREN"],
+    note: "Vault adds additional hazards. Crackpot and Siren’s Sycamore require KSE.",
+  },
+  DEEPER: { challenges: ["DART", "MIRROR", "OOZE"], mechanics: ["Challenges", "Terrain", "Weird Walls", "Boss Monsters"] },
+};
+
+export const STANDARD_VAULT_MONSTERS: MonsterType[] = ["SAW", "CACTI", "GOB", "HOUND", "CARPET", "BAT"];
+export const STANDARD_VAULT_TRAPS: TrapType[] = ["FLARE", "HOWL", "SPORE", "SNARE"];
+export const KSE_MONSTERS: MonsterType[] = ["POT"];
+export const KSE_TRAPS: TrapType[] = ["SIREN"];
+
+export const PROGRESSION_UNLOCKS: Record<ProgressionLevel, { monsters: MonsterType[]; traps: TrapType[] }> = {
+  BASE:  { monsters: ["BLOB"], traps: ["PIT"] },
+  "1":   { monsters: ["BLOB", "TANGLETHORN"], traps: ["PIT"] },
+  A:     { monsters: ["BLOB", "TANGLETHORN"], traps: ["PIT", "BLINK"] },
+  B:     { monsters: ["BLOB", "TANGLETHORN"], traps: ["PIT", "BLINK"] },
+  "2":   { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL"], traps: ["PIT", "BLINK"] },
+  C:     { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL"], traps: ["PIT", "BLINK"] },
+  D:     { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL"], traps: ["PIT", "BLINK", "SWARM"] },
+  "3":   { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL", "GOLEM"], traps: ["PIT", "BLINK", "SWARM", "WALLS"] },
+  E:     { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL", "GOLEM"], traps: ["PIT", "BLINK", "SWARM", "WALLS", "MAD"] },
+  F:     { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL", "GOLEM"], traps: ["PIT", "BLINK", "SWARM", "WALLS", "MAD"] },
+  "4":   { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL", "GOLEM", "MOB", "HULK"], traps: ["PIT", "BLINK", "SWARM", "WALLS", "MAD"] },
+  VAULT: { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL", "GOLEM", "MOB", "HULK", ...STANDARD_VAULT_MONSTERS, ...KSE_MONSTERS], traps: ["PIT", "BLINK", "SWARM", "WALLS", "MAD", ...STANDARD_VAULT_TRAPS, ...KSE_TRAPS] },
+  DEEPER:{ monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL", "GOLEM", "MOB", "HULK", ...STANDARD_VAULT_MONSTERS, ...KSE_MONSTERS], traps: ["PIT", "BLINK", "SWARM", "WALLS", "MAD", ...STANDARD_VAULT_TRAPS, ...KSE_TRAPS] },
+};
+
+export function getUnlockedHazards(level: ProgressionLevel, kickstarterEnabled = false): { monsters: MonsterType[]; traps: TrapType[] } {
+  const unlocked = PROGRESSION_UNLOCKS[level];
+  return {
+    monsters: unlocked.monsters.filter(m => kickstarterEnabled || !KSE_MONSTERS.includes(m)),
+    traps: unlocked.traps.filter(t => kickstarterEnabled || !KSE_TRAPS.includes(t)),
+  };
+}
+
+export const CHALLENGE_TYPES = ["DART", "MIRROR", "OOZE"] as const;
+export const CHALLENGE_DISPLAY_NAMES: Record<ChallengeType, string> = {
+  DART: "Darting Whispers",
+  MIRROR: "Mirror Maze",
+  OOZE: "Ooze Crossing",
+};
+
+export const TERRAIN_DISPLAY_NAMES: Record<string, string> = {
+  CHASM: "Chasm",
+  FLOOD: "Flood",
+  LAVA: "Lava",
+  MIST: "Mist",
+  SLIME: "Slime",
+};
+
+export const BOSS_DISPLAY_NAMES: Record<string, string> = {
+  NONE: "None",
+  RANDOM: "Random",
+  BKING: "Blob King",
+  VOID: "Voidlord",
+  CHRONO: "Chronoclast",
+  PEDE: "Skelepede",
+};
+
+export const WEIRD_WALL_DISPLAY_NAMES: Record<string, string> = {
+  NONE: "None",
+  SECRET: "Secret Door",
+  PORTCULLIS: "Portcullis",
+  GATE_KEY: "Gate & Key",
+  GATE: "Gate",
+  VEIL: "Veil",
+};
+
+export type FixedComposition = { monsters: [MonsterType, MonsterType, MonsterType]; traps: [TrapType, TrapType, TrapType] };
+export const FIXED_COMPOSITIONS: Partial<Record<ProgressionLevel, FixedComposition>> = {
+  BASE: { monsters: ["BLOB", "BLOB", "BLOB"], traps: ["PIT", "PIT", "PIT"] },
+  "1":  { monsters: ["BLOB", "BLOB", "TANGLETHORN"], traps: ["PIT", "PIT", "PIT"] },
+  A:    { monsters: ["BLOB", "BLOB", "TANGLETHORN"], traps: ["PIT", "PIT", "BLINK"] },
+  B:    { monsters: ["BLOB", "BLOB", "TANGLETHORN"], traps: ["PIT", "PIT", "BLINK"] },
+  "2":  { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL"], traps: ["PIT", "PIT", "BLINK"] },
+  C:    { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL"], traps: ["PIT", "PIT", "BLINK"] },
+  D:    { monsters: ["BLOB", "TANGLETHORN", "AUTOFLAIL"], traps: ["PIT", "BLINK", "SWARM"] },
+};
+
+export const MONSTER_DISPLAY_NAMES: Record<MonsterType, string> = {
+  BLOB: "Hungry Blob",
+  TANGLETHORN: "Tanglethorn",
+  AUTOFLAIL: "Autoflail",
+  GOLEM: "Furniture Golem",
+  MOB: "Whispering Mob",
+  HULK: "Forge Hulk",
+  SAW: "Spinblade Scuttler",
+  CACTI: "Rootless Cactoid",
+  GOB: "Fright Gobbler",
+  HOUND: "Gear Hound",
+  CARPET: "Devil’s Carpet",
+  BAT: "Gloombat",
+  POT: "Crackpot",
+};
+
+export const TRAP_DISPLAY_NAMES: Record<TrapType, string> = {
+  PIT: "Greased Pit",
+  BLINK: "Blink Runes",
+  SWARM: "Gremling Swarm",
+  WALLS: "Crushing Walls",
+  MAD: "Maddening Mantle",
+  FLARE: "Dazzling Flares",
+  HOWL: "Howling Beetles",
+  SPORE: "Befuddling Spores",
+  SNARE: "Chain Snares",
+  SIREN: "Siren’s Sycamore",
+};
+
+function fillToCount<T>(base: T[], count: number): T[] {
+  const out = [...base];
+  let i = 0;
+  while (out.length < count && base.length > 0) out.push(base[i++ % base.length]);
+  return out.slice(0, count);
+}
+
+function randomSample<T>(rng: ReturnType<typeof createRng>, items: readonly T[], count: number): T[] {
+  const shuffled = rng.shuffle([...items]);
+  return shuffled.slice(0, Math.min(count, shuffled.length));
+}
+
+export function defaultMonsterSelection(level: ProgressionLevel, count = 3, kickstarterEnabled = false): MonsterType[] {
+  const fixed = FIXED_COMPOSITIONS[level];
+  if (fixed) return fillToCount([...fixed.monsters], count);
+  const available = getUnlockedHazards(level, kickstarterEnabled).monsters;
+  return available.slice(0, count);
+}
+
+export function defaultTrapSelection(level: ProgressionLevel, count = 3, kickstarterEnabled = false): TrapType[] {
+  const fixed = FIXED_COMPOSITIONS[level];
+  if (fixed) return fillToCount([...fixed.traps], count);
+  const available = getUnlockedHazards(level, kickstarterEnabled).traps;
+  return available.slice(0, count);
+}
+
+export function boardProfile(biggerDungeons = false) {
+  return biggerDungeons
+    ? { height: DEEP_HEIGHT, chestCount: 4, monsterCount: 4, trapCount: 4, minWalls: 20, maxWalls: 25 }
+    : { height: STD_HEIGHT, chestCount: 3, monsterCount: 3, trapCount: 3, minWalls: 17, maxWalls: 20 };
+}
+
+// ─── Coordinate helpers ───────────────────────────────────────────────────────
+
+export function cellKey(cell: Cell): string { return `${cell[0]},${cell[1]}`; }
+export function parseKey(key: string): Cell { const [x, y] = key.split(",").map(Number); return [x, y]; }
+export function coord(cell: Cell): string { return `${ALL_COLUMNS[cell[1]]}${cell[0] + 1}`; }
+export function parseCoord(text: string, height = STD_HEIGHT): Cell {
+  const s = text.trim().toUpperCase();
+  const row = ALL_COLUMNS.slice(0, height).indexOf(s[0]);
+  const col = parseInt(s.slice(1), 10) - 1;
+  if (row === -1 || col < 0 || col >= WIDTH) throw new Error(`Invalid coord: ${text}`);
+  return [col, row];
+}
+export function wallKey(wall: Wall): string { return `${cellKey(wall[0])}|${cellKey(wall[1])}`; }
+export function wallName(wall: Wall): string { return `${coord(wall[0])}-${coord(wall[1])}`; }
+function cellLess(a: Cell, b: Cell): boolean { return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]); }
+export function normalizeWall(a: Cell, b: Cell): Wall { return cellLess(a, b) ? [a, b] : [b, a]; }
+function manhattan(a: Cell, b: Cell): number { return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]); }
+function* orthogonalNeighbors(cell: Cell, height: number): Iterable<Cell> {
+  const [x, y] = cell;
+  for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]] as [number, number][]) {
+    if (nx >= 0 && nx < WIDTH && ny >= 0 && ny < height) yield [nx, ny];
+  }
+}
+export function allCells(height = STD_HEIGHT): Cell[] {
+  const cells: Cell[] = [];
+  for (let y = 0; y < height; y++) for (let x = 0; x < WIDTH; x++) cells.push([x, y]);
+  return cells;
+}
+function allPossibleInternalWalls(height: number): Wall[] {
+  const walls: Wall[] = [];
+  for (const cell of allCells(height)) {
+    const [x, y] = cell;
+    if (x + 1 < WIDTH) walls.push(normalizeWall(cell, [x + 1, y]));
+    if (y + 1 < height) walls.push(normalizeWall(cell, [x, y + 1]));
+  }
+  return walls;
+}
+
+// ─── Seeded RNG ───────────────────────────────────────────────────────────────
+
+function createRng(seed: number) {
+  let s = seed >>> 0;
+  return {
+    next(): number {
+      s = (s + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) >>> 0;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    },
+    nextInt(n: number): number { return Math.floor(this.next() * n); },
+    shuffle<T>(arr: T[]): T[] { for (let i = arr.length - 1; i > 0; i--) { const j = this.nextInt(i + 1); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; },
+    randInt(min: number, max: number): number { return min + this.nextInt(max - min + 1); },
+  };
+}
+
+// ─── Object placement ─────────────────────────────────────────────────────────
+
+function popFreeCell(cells: Cell[], objects: Map<string, MapObject>): Cell {
+  while (cells.length > 0) {
+    const c = cells.pop()!;
+    if (!objects.has(cellKey(c))) return c;
+  }
+  throw new Error("Not enough empty cells to place all features.");
+}
+
+function setObject(objects: Map<string, MapObject>, cell: Cell, obj: MapObject) {
+  const k = cellKey(cell);
+  if (objects.has(k)) throw new Error(`Cell ${coord(cell)} is already occupied.`);
+  objects.set(k, obj);
+}
+
+function chooseBoss(bossMonster: BossSelection, kickstarterEnabled: boolean, rng: ReturnType<typeof createRng>): BossSelection {
+  if (bossMonster !== "RANDOM") return bossMonster;
+  const choices: BossSelection[] = ["BKING", "VOID", "CHRONO"];
+  if (kickstarterEnabled) choices.push("PEDE");
+  return choices[rng.nextInt(choices.length)];
+}
+
+function placeBaseObjects(
+  rng: ReturnType<typeof createRng>,
+  monsterTypes: string[],
+  trapTypes: string[],
+  height: number,
+  chestCount: number,
+  challengeType: ChallengeSelection,
+  bossMonster: BossSelection,
+  kickstarterEnabled: boolean,
+): { objects: Map<string, MapObject>; resolvedBoss: BossSelection } {
+  const cells = rng.shuffle(allCells(height));
+  const objects = new Map<string, MapObject>();
+
+  setObject(objects, popFreeCell(cells, objects), { category: "START", subtype: "START", specificType: "START", name: "START" });
+  setObject(objects, popFreeCell(cells, objects), { category: "GOAL", subtype: "EXIT", specificType: "EXIT", name: "EXIT" });
+  for (let i = 1; i <= chestCount; i++) setObject(objects, popFreeCell(cells, objects), { category: "GOAL", subtype: "TREASURE", specificType: "TREASURE", name: `CHEST ${i}` });
+
+  if (challengeType !== "NONE") {
+    const selected = challengeType === "RANDOM" ? CHALLENGE_TYPES[rng.nextInt(CHALLENGE_TYPES.length)] : challengeType;
+    setObject(objects, popFreeCell(cells, objects), { category: "GOAL", subtype: "CHALLENGE", specificType: selected, name: CHALLENGE_DISPLAY_NAMES[selected] });
+  }
+
+  const resolvedBoss = chooseBoss(bossMonster, kickstarterEnabled, rng);
+  if (resolvedBoss === "BKING") {
+    setObject(objects, popFreeCell(cells, objects), { category: "GOAL", subtype: "BOSS", specificType: "BKING", name: "Blob King" });
+  } else if (resolvedBoss === "VOID") {
+    // Prefer an interior cell so four adjacent Wards are possible.
+    const interior = allCells(height).filter(c => c[0] > 0 && c[0] < WIDTH - 1 && c[1] > 0 && c[1] < height - 1 && !objects.has(cellKey(c)));
+    rng.shuffle(interior);
+    const bossCell = interior[0] ?? popFreeCell(cells, objects);
+    setObject(objects, bossCell, { category: "GOAL", subtype: "BOSS", specificType: "VOID", name: "Voidlord" });
+    for (const n of orthogonalNeighbors(bossCell, height)) {
+      if (!objects.has(cellKey(n))) setObject(objects, n, { category: "FEATURE", subtype: "WARD", specificType: "WARD", name: "Ward" });
+    }
+  } else if (resolvedBoss === "CHRONO") {
+    setObject(objects, popFreeCell(cells, objects), { category: "GOAL", subtype: "BOSS", specificType: "CHRONO", name: "Chronoclast" });
+    for (let i = 1; i <= 3; i++) setObject(objects, popFreeCell(cells, objects), { category: "GOAL", subtype: "GEAR", specificType: "GEAR", name: `Gear ${i}` });
+  } else if (resolvedBoss === "PEDE") {
+    const burrowCells: Cell[] = [];
+    for (let i = 1; i <= 3; i++) {
+      const cell = popFreeCell(cells, objects);
+      burrowCells.push(cell);
+      setObject(objects, cell, { category: "GOAL", subtype: "BURROW", specificType: "BURROW", name: `Burrow ${i}` });
+    }
+    const occupied = burrowCells[rng.nextInt(burrowCells.length)];
+    objects.set(cellKey(occupied), { category: "GOAL", subtype: "BURROW", specificType: "PEDE", name: "Skelepede / Burrow" });
+  }
+
+  for (const monsterType of monsterTypes) {
+    setObject(objects, popFreeCell(cells, objects), {
+      category: "HAZARD", subtype: "MONSTER", specificType: monsterType,
+      name: MONSTER_DISPLAY_NAMES[monsterType as MonsterType] ?? monsterType,
+    });
+  }
+  for (let i = 0; i < trapTypes.length; i++) {
+    const trapType = trapTypes[i];
+    const duplicateCount = trapTypes.filter(t => t === trapType).length;
+    setObject(objects, popFreeCell(cells, objects), {
+      category: "HAZARD", subtype: "TRAP", specificType: trapType,
+      name: `${TRAP_DISPLAY_NAMES[trapType as TrapType] ?? trapType}${duplicateCount > 1 ? ` ${i + 1}` : ""}`,
+    });
+  }
+
+  return { objects, resolvedBoss };
+}
+
+function getStartCell(objects: Map<string, MapObject>): Cell {
+  for (const [key, obj] of objects) if (obj.category === "START") return parseKey(key);
+  throw new Error("No START cell found");
+}
+function getGoalCells(objects: Map<string, MapObject>): Cell[] {
+  const goals: Cell[] = [];
+  for (const [key, obj] of objects) if (obj.category === "GOAL") goals.push(parseKey(key));
+  return goals;
+}
+function getCellsBySpecificType(objects: Map<string, MapObject>, specificType: SpecificType): Cell[] {
+  const matches: Cell[] = [];
+  for (const [key, obj] of objects) if (obj.specificType === specificType) matches.push(parseKey(key));
+  return matches;
+}
+function getBlinkCells(objects: Map<string, MapObject>): Cell[] { return getCellsBySpecificType(objects, "BLINK"); }
+function getCrushingWallCells(objects: Map<string, MapObject>): Cell[] { return getCellsBySpecificType(objects, "WALLS"); }
+function getWhisperingMobCells(objects: Map<string, MapObject>): Cell[] { return getCellsBySpecificType(objects, "MOB"); }
+function getTerrainCells(objects: Map<string, MapObject>): Cell[] {
+  const out: Cell[] = [];
+  for (const [key, obj] of objects) if (obj.subtype === "TERRAIN") out.push(parseKey(key));
+  return out;
+}
+
+// ─── Walls ────────────────────────────────────────────────────────────────────
+
+function wallExistsBetween(a: Cell, b: Cell, walls: Set<string>, weirdWalls?: Map<string, WeirdWallType>): boolean {
+  const key = wallKey(normalizeWall(a, b));
+  if (walls.has(key)) return true;
+  // Weird Walls are validated separately as meaningful blockers. For generation/path validation,
+  // treat them as openable passages so Gate/Portcullis cut-edges do not make the map impossible.
+  // Terrain adjacency is still protected by weirdWallTouchesTerrain().
+  return false;
+}
+
+function wallIfNeighbor(cell: Cell, dx: number, dy: number, height: number): string | null {
+  const [x, y] = cell;
+  const next: Cell = [x + dx, y + dy];
+  if (next[0] < 0 || next[0] >= WIDTH || next[1] < 0 || next[1] >= height) return null;
+  return wallKey(normalizeWall(cell, next));
+}
+function crushingWallPairs(cell: Cell, height: number): string[][] {
+  const west = wallIfNeighbor(cell, -1, 0, height);
+  const east = wallIfNeighbor(cell, 1, 0, height);
+  const north = wallIfNeighbor(cell, 0, -1, height);
+  const south = wallIfNeighbor(cell, 0, 1, height);
+  const pairs: string[][] = [];
+  if (west && east) pairs.push([west, east]);
+  if (north && south) pairs.push([north, south]);
+  return pairs;
+}
+export function crushingWallsPlacementIsValid(objects: Map<string, MapObject>, walls: Set<string>, height: number): boolean {
+  for (const cell of getCrushingWallCells(objects)) {
+    const pairs = crushingWallPairs(cell, height);
+    if (!pairs.some(pair => pair.every(w => walls.has(w)))) return false;
+  }
+  return true;
+}
+function blockedSidesForDeadEnd(cell: Cell, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): number {
+  const [x, y] = cell;
+  let blocked = 0;
+  for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as [number, number][]) {
+    const neighbor: Cell = [x + dx, y + dy];
+    const outside = neighbor[0] < 0 || neighbor[0] >= WIDTH || neighbor[1] < 0 || neighbor[1] >= height;
+    if (outside || wallExistsBetween(cell, neighbor, walls, weirdWalls)) blocked++;
+  }
+  return blocked;
+}
+export function whisperingMobPlacementIsValid(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): boolean {
+  for (const cell of getWhisperingMobCells(objects)) if (blockedSidesForDeadEnd(cell, walls, height, weirdWalls) < 3) return false;
+  return true;
+}
+
+function placeWalls(rng: ReturnType<typeof createRng>, objects: Map<string, MapObject>, wallCount: number, height: number): Set<string> {
+  const allWalls = new Set(allPossibleInternalWalls(height).map(wallKey));
+  const start = getStartCell(objects);
+  const required = new Set<string>();
+
+  for (const blink of getBlinkCells(objects)) if (manhattan(start, blink) === 1) required.add(wallKey(normalizeWall(start, blink)));
+  for (const wallsTrap of getCrushingWallCells(objects)) {
+    const pairs = crushingWallPairs(wallsTrap, height);
+    if (pairs.length > 0) pairs[rng.nextInt(pairs.length)].forEach(w => required.add(w));
+  }
+
+  if (required.size > wallCount) return new Set(required);
+  const remaining = [...allWalls].filter(w => !required.has(w));
+  rng.shuffle(remaining);
+  const walls = new Set(required);
+  for (let i = 0; i < wallCount - required.size && i < remaining.length; i++) walls.add(remaining[i]);
+  return walls;
+}
+
+function weirdWallTouchesTerrain(wallKeyString: string, objects: Map<string, MapObject>): boolean {
+  const [ak, bk] = wallKeyString.split("|");
+  return objects.get(ak)?.subtype === "TERRAIN" || objects.get(bk)?.subtype === "TERRAIN";
+}
+
+function wallEndpoints(wallKeyString: string): [Cell, Cell] {
+  const [ak, bk] = wallKeyString.split("|");
+  return [parseKey(ak), parseKey(bk)];
+}
+
+function componentFromWithClosedEdges(start: Cell, walls: Set<string>, height: number, closedEdges: Set<string>): Set<string> {
+  const seen = new Set<string>([cellKey(start)]);
+  const q: Cell[] = [start];
+  while (q.length) {
+    const current = q.shift()!;
+    for (const n of orthogonalNeighbors(current, height)) {
+      const edge = wallKey(normalizeWall(current, n));
+      if (walls.has(edge) || closedEdges.has(edge)) continue;
+      const nk = cellKey(n);
+      if (!seen.has(nk)) { seen.add(nk); q.push(n); }
+    }
+  }
+  return seen;
+}
+
+function isCutEdge(edge: string, walls: Set<string>, height: number): boolean {
+  const [a, b] = wallEndpoints(edge);
+  const closed = new Set<string>([edge]);
+  return !componentFromWithClosedEdges(a, walls, height, closed).has(cellKey(b));
+}
+
+function requiredPocketWalls(pocket: Set<string>, doorEdge: string, height: number): Set<string> {
+  const required = new Set<string>();
+  for (const key of pocket) {
+    const c = parseKey(key);
+    for (const n of orthogonalNeighbors(c, height)) {
+      const nk = cellKey(n);
+      if (pocket.has(nk)) continue;
+      const edge = wallKey(normalizeWall(c, n));
+      if (edge !== doorEdge) required.add(edge);
+    }
+  }
+  return required;
+}
+
+function preserveWallCount(walls: Set<string>, required: Set<string>, targetCount: number, rng: ReturnType<typeof createRng>) {
+  if (walls.size <= targetCount) return;
+  const removable = [...walls].filter(w => !required.has(w));
+  rng.shuffle(removable);
+  for (const w of removable) {
+    if (walls.size <= targetCount) break;
+    walls.delete(w);
+  }
+}
+
+function hasGoalOrMonster(objects: Map<string, MapObject>, region: Set<string>): boolean {
+  for (const key of region) {
+    const obj = objects.get(key);
+    if (obj?.category === "GOAL" || obj?.subtype === "MONSTER") return true;
+  }
+  return false;
+}
+
+function hasAnyFeature(objects: Map<string, MapObject>, region: Set<string>): boolean {
+  for (const key of region) if (objects.has(key)) return true;
+  return false;
+}
+
+function hasGoal(objects: Map<string, MapObject>, region: Set<string>): boolean {
+  for (const key of region) if (objects.get(key)?.category === "GOAL") return true;
+  return false;
+}
+
+function replaceSetContents(target: Set<string>, source: Set<string>) {
+  target.clear();
+  for (const value of source) target.add(value);
+}
+
+function makePocketShapes(height: number): Cell[][] {
+  const shapes: Cell[][] = [];
+  for (const c of allCells(height)) shapes.push([c]);
+  for (const c of allCells(height)) {
+    const [x, y] = c;
+    if (x + 1 < WIDTH) shapes.push([c, [x + 1, y]]);
+    if (y + 1 < height) shapes.push([c, [x, y + 1]]);
+  }
+  return shapes;
+}
+
+function makeRectangularRegionShapes(height: number, minArea: number, maxArea: number): Cell[][] {
+  const shapes: Cell[][] = [];
+  for (let w = 1; w <= WIDTH; w++) {
+    for (let h = 1; h <= height; h++) {
+      const area = w * h;
+      if (area < minArea || area > maxArea) continue;
+      for (let x = 0; x <= WIDTH - w; x++) {
+        for (let y = 0; y <= height - h; y++) {
+          const shape: Cell[] = [];
+          for (let dx = 0; dx < w; dx++) {
+            for (let dy = 0; dy < h; dy++) {
+              shape.push([x + dx, y + dy]);
+            }
+          }
+          shapes.push(shape);
+        }
+      }
+    }
+  }
+  return shapes;
+}
+
+type PocketContentRule = "GOAL_OR_MONSTER" | "GOAL" | "ANY_FEATURE";
+
+function pocketMatchesContent(objects: Map<string, MapObject>, pocket: Set<string>, rule: PocketContentRule): boolean {
+  if (rule === "GOAL_OR_MONSTER") return hasGoalOrMonster(objects, pocket);
+  if (rule === "GOAL") return hasGoal(objects, pocket);
+  return hasAnyFeature(objects, pocket);
+}
+
+function findForcedPocketWeirdWallPlacement(
+  rng: ReturnType<typeof createRng>,
+  objects: Map<string, MapObject>,
+  regularWalls: Set<string>,
+  height: number,
+  options: {
+    contentRule: PocketContentRule;
+    outsideMustBeEmpty?: boolean;
+    forbiddenCells?: Set<string>;
+    forbiddenEdges?: Set<string>;
+    lockedRegularWalls?: Set<string>;
+  },
+): { edge: string; required: Set<string>; pocket: Set<string>; outside: Cell; inside: Cell; walls: Set<string> } | null {
+  const targetWallCount = regularWalls.size;
+  const shapes = makePocketShapes(height);
+  rng.shuffle(shapes);
+  const forbiddenCells = options.forbiddenCells ?? new Set<string>();
+  const forbiddenEdges = options.forbiddenEdges ?? new Set<string>();
+  const lockedRegularWalls = options.lockedRegularWalls ?? new Set<string>();
+
+  for (const shape of shapes) {
+    const pocket = new Set(shape.map(cellKey));
+    if ([...pocket].some(k => forbiddenCells.has(k))) continue;
+    if ([...pocket].some(k => objects.get(k)?.category === "START")) continue;
+    if (!pocketMatchesContent(objects, pocket, options.contentRule)) continue;
+
+    const doorOptions: string[] = [];
+    for (const key of pocket) {
+      const cell = parseKey(key);
+      for (const n of orthogonalNeighbors(cell, height)) {
+        const nk = cellKey(n);
+        if (pocket.has(nk)) continue;
+        if (options.outsideMustBeEmpty && objects.has(nk)) continue;
+        const edge = wallKey(normalizeWall(cell, n));
+        if (forbiddenEdges.has(edge)) continue;
+        if (weirdWallTouchesTerrain(edge, objects)) continue;
+        doorOptions.push(edge);
+      }
+    }
+    rng.shuffle(doorOptions);
+
+    for (const doorEdge of doorOptions) {
+      const tempWalls = new Set(regularWalls);
+      tempWalls.delete(doorEdge);
+      const req = requiredPocketWalls(pocket, doorEdge, height);
+      for (const w of req) tempWalls.add(w);
+      const protectedWalls = new Set([...lockedRegularWalls, ...req]);
+      preserveWallCount(tempWalls, protectedWalls, targetWallCount, rng);
+      if (tempWalls.size !== targetWallCount) continue;
+      const [a, b] = wallEndpoints(doorEdge);
+      const start = getStartCell(objects);
+      const closed = new Set<string>([doorEdge]);
+      const startSide = componentFromWithClosedEdges(start, tempWalls, height, closed);
+      const aIn = startSide.has(cellKey(a));
+      const bIn = startSide.has(cellKey(b));
+      if (aIn === bIn) continue;
+      const outside = aIn ? a : b;
+      const inside = aIn ? b : a;
+      const insideRegion = componentFromWithClosedEdges(inside, tempWalls, height, closed);
+      if (insideRegion.size !== pocket.size) continue;
+      if ([...insideRegion].some(k => !pocket.has(k))) continue;
+      if (!pocketMatchesContent(objects, insideRegion, options.contentRule)) continue;
+      return { edge: doorEdge, required: req, pocket: insideRegion, outside, inside, walls: tempWalls };
+    }
+  }
+  return null;
+}
+
+function findForcedRegionWeirdWallPlacement(
+  rng: ReturnType<typeof createRng>,
+  objects: Map<string, MapObject>,
+  regularWalls: Set<string>,
+  height: number,
+  options: {
+    contentRule: PocketContentRule;
+    minRegionSize: number;
+    maxRegionSize: number;
+    forbiddenCells?: Set<string>;
+    forbiddenEdges?: Set<string>;
+    lockedRegularWalls?: Set<string>;
+  },
+): { edge: string; required: Set<string>; region: Set<string>; outside: Cell; inside: Cell; walls: Set<string> } | null {
+  const targetWallCount = regularWalls.size;
+  const shapes = makeRectangularRegionShapes(height, options.minRegionSize, options.maxRegionSize);
+  rng.shuffle(shapes);
+  const forbiddenCells = options.forbiddenCells ?? new Set<string>();
+  const forbiddenEdges = options.forbiddenEdges ?? new Set<string>();
+  const lockedRegularWalls = options.lockedRegularWalls ?? new Set<string>();
+
+  for (const shape of shapes) {
+    const region = new Set(shape.map(cellKey));
+    if ([...region].some(k => forbiddenCells.has(k))) continue;
+    if ([...region].some(k => objects.get(k)?.category === "START")) continue;
+    if (!pocketMatchesContent(objects, region, options.contentRule)) continue;
+
+    const doorOptions: string[] = [];
+    for (const key of region) {
+      const cell = parseKey(key);
+      for (const n of orthogonalNeighbors(cell, height)) {
+        const nk = cellKey(n);
+        if (region.has(nk)) continue;
+        const edge = wallKey(normalizeWall(cell, n));
+        if (forbiddenEdges.has(edge)) continue;
+        if (weirdWallTouchesTerrain(edge, objects)) continue;
+        doorOptions.push(edge);
+      }
+    }
+    rng.shuffle(doorOptions);
+
+    for (const doorEdge of doorOptions) {
+      const tempWalls = new Set(regularWalls);
+      tempWalls.delete(doorEdge);
+      const req = requiredPocketWalls(region, doorEdge, height);
+      for (const w of req) tempWalls.add(w);
+      const protectedWalls = new Set([...lockedRegularWalls, ...req]);
+      preserveWallCount(tempWalls, protectedWalls, targetWallCount, rng);
+      if (tempWalls.size !== targetWallCount) continue;
+      const [a, b] = wallEndpoints(doorEdge);
+      const start = getStartCell(objects);
+      const closed = new Set<string>([doorEdge]);
+      const startSide = componentFromWithClosedEdges(start, tempWalls, height, closed);
+      const aIn = startSide.has(cellKey(a));
+      const bIn = startSide.has(cellKey(b));
+      if (aIn === bIn) continue;
+      const outside = aIn ? a : b;
+      const inside = aIn ? b : a;
+      const insideRegion = componentFromWithClosedEdges(inside, tempWalls, height, closed);
+      if (insideRegion.size !== region.size) continue;
+      if ([...insideRegion].some(k => !region.has(k))) continue;
+      if (!pocketMatchesContent(objects, insideRegion, options.contentRule)) continue;
+      return { edge: doorEdge, required: req, region: insideRegion, outside, inside, walls: tempWalls };
+    }
+  }
+  return null;
+}
+
+function findSecretDoorPlacement(
+  rng: ReturnType<typeof createRng>,
+  objects: Map<string, MapObject>,
+  regularWalls: Set<string>,
+  height: number,
+): { edge: string; required: Set<string> } | null {
+  const placement = findForcedPocketWeirdWallPlacement(rng, objects, regularWalls, height, {
+    contentRule: "GOAL_OR_MONSTER",
+    outsideMustBeEmpty: true,
+  });
+  if (!placement) return null;
+  replaceSetContents(regularWalls, placement.walls);
+  return { edge: placement.edge, required: placement.required };
+}
+
+function placeWeirdWalls(
+  rng: ReturnType<typeof createRng>,
+  selection: WeirdWallSelection,
+  objects: Map<string, MapObject>,
+  regularWalls: Set<string>,
+  height: number,
+): Map<string, WeirdWallType> {
+  const weird = new Map<string, WeirdWallType>();
+  if (selection === "NONE") return weird;
+
+  if (selection === "SECRET") {
+    const placement = findSecretDoorPlacement(rng, objects, regularWalls, height);
+    if (!placement) throw new Error("Could not place a Secret Door pocket containing a GOAL or MONSTER with an EMPTY outside entrance cell.");
+    weird.set(placement.edge, "SECRET");
+  } else if (selection === "PORTCULLIS") {
+    // Portcullises should meaningfully block larger routes, but do not use the Secret Door 1–2 cell pocket rule.
+    const forbiddenCells = new Set<string>();
+    const lockedRegularWalls = new Set<string>();
+    for (let i = 0; i < 3; i++) {
+      const placement = findForcedRegionWeirdWallPlacement(rng, objects, regularWalls, height, {
+        contentRule: "ANY_FEATURE",
+        minRegionSize: 2,
+        maxRegionSize: 6,
+        forbiddenCells,
+        forbiddenEdges: new Set(weird.keys()),
+        lockedRegularWalls,
+      });
+      if (!placement) throw new Error("Could not place three individually meaningful Portcullises.");
+      replaceSetContents(regularWalls, placement.walls);
+      weird.set(placement.edge, "PORTCULLIS");
+      for (const k of placement.region) forbiddenCells.add(k);
+      for (const w of placement.required) lockedRegularWalls.add(w);
+    }
+  } else if (selection === "GATE_KEY") {
+    const start = getStartCell(objects);
+    const placement = findForcedRegionWeirdWallPlacement(rng, objects, regularWalls, height, {
+      contentRule: "GOAL",
+      minRegionSize: 3,
+      maxRegionSize: 8,
+      forbiddenEdges: new Set(weird.keys()),
+    });
+    if (!placement) throw new Error("Could not place a meaningful Gate & Key with a GOAL behind the Gate.");
+
+    replaceSetContents(regularWalls, placement.walls);
+    const closed = new Set<string>([placement.edge]);
+    const startSide = componentFromWithClosedEdges(start, regularWalls, height, closed);
+    const free = [...startSide]
+      .map(parseKey)
+      .filter(c => !objects.has(cellKey(c)) && cellKey(c) !== cellKey(placement.outside));
+    rng.shuffle(free);
+    const keyCell = free.find(c =>
+      Number.isFinite(wallAwareDistance(start, c, regularWalls, height, new Map()).distance) &&
+      Number.isFinite(wallAwareDistance(c, placement.outside, regularWalls, height, new Map()).distance)
+    );
+    if (!keyCell) throw new Error("Could not place the Key on the START side of the Gate.");
+    weird.set(placement.edge, "GATE");
+    objects.set(cellKey(keyCell), { category: "GOAL", subtype: "KEY", specificType: "KEY", name: "Key" });
+  }
+  return weird;
+}
+
+function weirdWallsAreMeaningful(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls: Map<string, WeirdWallType>): boolean {
+  const start = getStartCell(objects);
+  for (const [edge, type] of weirdWalls) {
+    if (walls.has(edge)) return false;
+    if (weirdWallTouchesTerrain(edge, objects)) return false;
+    const [a, b] = wallEndpoints(edge);
+    const closed = new Set<string>([edge]);
+    if (componentFromWithClosedEdges(a, walls, height, closed).has(cellKey(b))) return false;
+
+    if (type === "SECRET") {
+      const startSide = componentFromWithClosedEdges(start, walls, height, closed);
+      const aIn = startSide.has(cellKey(a));
+      const bIn = startSide.has(cellKey(b));
+      if (aIn === bIn) return false;
+      const outside = aIn ? a : b;
+      const inside = aIn ? b : a;
+      if (objects.has(cellKey(outside))) return false;
+      const pocket = componentFromWithClosedEdges(inside, walls, height, closed);
+      if (!(pocket.size === 1 || pocket.size === 2)) return false;
+      if (!hasGoalOrMonster(objects, pocket)) return false;
+      for (const k of pocket) if (objects.get(k)?.category === "START") return false;
+    }
+
+    if (type === "PORTCULLIS") {
+      const startSide = componentFromWithClosedEdges(start, walls, height, closed);
+      const aIn = startSide.has(cellKey(a));
+      const bIn = startSide.has(cellKey(b));
+      if (aIn === bIn) return false;
+      const blockedSide = aIn ? b : a;
+      const blockedRegion = componentFromWithClosedEdges(blockedSide, walls, height, closed);
+      if (!hasAnyFeature(objects, blockedRegion)) return false;
+    }
+
+    if (type === "GATE") {
+      const keyCell = getCellsBySpecificType(objects, "KEY")[0];
+      if (!keyCell) return false;
+      const startSide = componentFromWithClosedEdges(start, walls, height, closed);
+      if (!startSide.has(cellKey(keyCell))) return false;
+      const aIn = startSide.has(cellKey(a));
+      const bIn = startSide.has(cellKey(b));
+      if (aIn === bIn) return false;
+      const gateStartCell = aIn ? a : b;
+      const blockedSide = aIn ? b : a;
+      const blockedRegion = componentFromWithClosedEdges(blockedSide, walls, height, closed);
+      if (!hasGoal(objects, blockedRegion)) return false;
+      if (!Number.isFinite(wallAwareDistance(start, keyCell, walls, height, new Map()).distance)) return false;
+      if (!Number.isFinite(wallAwareDistance(keyCell, gateStartCell, walls, height, new Map()).distance)) return false;
+    }
+  }
+  return true;
+}
+
+// ─── Terrain// ─── Terrain ──────────────────────────────────────────────────────────────────
+
+function normalizeTerrainSelection(selection: string, rng: ReturnType<typeof createRng>): string {
+  if (!selection || selection === "RANDOM") return TERRAIN_TYPES[rng.nextInt(TERRAIN_TYPES.length)];
+  const upper = selection.toUpperCase();
+  if (upper === "CHASM") return "CHASM";
+  if (upper === "FLOOD") return "FLOOD";
+  if (upper === "LAVA") return "LAVA";
+  if (upper === "MIST") return "MIST";
+  return upper;
+}
+
+function terrainAdjacentRuleOk(cell: Cell, terrainType: string, objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls: Map<string, WeirdWallType>): boolean {
+  for (const neighbor of orthogonalNeighbors(cell, height)) {
+    if (wallExistsBetween(cell, neighbor, walls, weirdWalls)) continue;
+    const nObj = objects.get(cellKey(neighbor));
+    if (nObj?.subtype !== "TERRAIN") continue;
+    if (terrainType === "CHASM" || nObj.specificType === "CHASM") return false;
+    if (nObj.specificType !== terrainType) return false;
+  }
+  return true;
+}
+
+function placeTerrain(
+  rng: ReturnType<typeof createRng>,
+  objects: Map<string, MapObject>,
+  walls: Set<string>,
+  weirdWalls: Map<string, WeirdWallType>,
+  height: number,
+  terrainEnabled: boolean,
+  terrainSelections: string[],
+  bossMonster: BossSelection,
+) {
+  const terrainToPlace: string[] = [];
+  if (bossMonster === "BKING") terrainToPlace.push("SLIME", "SLIME");
+  if (terrainEnabled) {
+    const slots = terrainSelections.length ? terrainSelections.slice(0, 3) : ["RANDOM", "RANDOM", "RANDOM"];
+    const normalCount = bossMonster === "BKING" ? 1 : 3;
+    for (let i = 0; i < normalCount; i++) terrainToPlace.push(normalizeTerrainSelection(slots[i] ?? "RANDOM", rng));
+  }
+
+  const blobKingCell = getCellsBySpecificType(objects, "BKING")[0];
+  for (const terrainType of terrainToPlace) {
+    let candidates = allCells(height).filter(c => !objects.has(cellKey(c)) && terrainAdjacentRuleOk(c, terrainType, objects, walls, height, weirdWalls));
+    if (terrainType === "SLIME" && blobKingCell) {
+      candidates = candidates.filter(c => manhattan(c, blobKingCell) <= 2);
+    }
+    // Weird walls cannot directly border terrain.
+    candidates = candidates.filter(c => {
+      for (const wk of weirdWalls.keys()) {
+        const [ak, bk] = wk.split("|");
+        if (ak === cellKey(c) || bk === cellKey(c)) return false;
+      }
+      return true;
+    });
+    rng.shuffle(candidates);
+    const cell = candidates[0];
+    if (!cell) throw new Error(`Could not place ${TERRAIN_DISPLAY_NAMES[terrainType] ?? terrainType} terrain.`);
+    objects.set(cellKey(cell), { category: "HAZARD", subtype: "TERRAIN", specificType: terrainType, name: TERRAIN_DISPLAY_NAMES[terrainType] ?? terrainType });
+  }
+}
+
+// ─── Scrounge values ──────────────────────────────────────────────────────────
+
+export function calculateScroungeValues(walls: Set<string>, height = STD_HEIGHT): Map<string, number> {
+  const scrounge = new Map<string, number>();
+  for (const cell of allCells(height)) scrounge.set(cellKey(cell), 0);
+  for (const wk of walls) {
+    const [ak, bk] = wk.split("|");
+    scrounge.set(ak, (scrounge.get(ak) ?? 0) + 1);
+    scrounge.set(bk, (scrounge.get(bk) ?? 0) + 1);
+  }
+  return scrounge;
+}
+
+// ─── Connectivity and distances ───────────────────────────────────────────────
+
+function reachableCells(start: Cell, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>, blockedCellKey?: string): Cell[] {
+  const visited = new Set<string>([cellKey(start)]);
+  const queue: Cell[] = [start];
+  while (queue.length) {
+    const current = queue.shift()!;
+    for (const neighbor of orthogonalNeighbors(current, height)) {
+      if (cellKey(neighbor) === blockedCellKey) continue;
+      if (wallExistsBetween(current, neighbor, walls, weirdWalls)) continue;
+      const nk = cellKey(neighbor);
+      if (!visited.has(nk)) { visited.add(nk); queue.push(neighbor); }
+    }
+  }
+  return [...visited].map(parseKey);
+}
+
+function isBoardFullyConnected(walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): boolean {
+  return reachableCells([0, 0], walls, height, weirdWalls).length === WIDTH * height;
+}
+
+function wallAwareDistance(start: Cell, goal: Cell, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>, blockedCellKey?: string): { distance: number; path: Cell[] } {
+  const startKey = cellKey(start), goalKey = cellKey(goal);
+  const queue: { cell: Cell; path: Cell[] }[] = [{ cell: start, path: [start] }];
+  const visited = new Set<string>([startKey]);
+  while (queue.length) {
+    const cur = queue.shift()!;
+    if (cellKey(cur.cell) === goalKey) return { distance: cur.path.length - 1, path: cur.path };
+    for (const neighbor of orthogonalNeighbors(cur.cell, height)) {
+      if (cellKey(neighbor) === blockedCellKey) continue;
+      if (wallExistsBetween(cur.cell, neighbor, walls, weirdWalls)) continue;
+      const nk = cellKey(neighbor);
+      if (visited.has(nk)) continue;
+      visited.add(nk);
+      queue.push({ cell: neighbor, path: [...cur.path, neighbor] });
+    }
+  }
+  return { distance: Number.POSITIVE_INFINITY, path: [] };
+}
+
+// ─── Special validations ──────────────────────────────────────────────────────
+
+function blinkNotAdjacentToStartRuleIsValid(objects: Map<string, MapObject>, walls: Set<string>): boolean {
+  const start = getStartCell(objects);
+  for (const blink of getBlinkCells(objects)) if (manhattan(start, blink) === 1 && !wallExistsBetween(start, blink, walls)) return false;
+  return true;
+}
+
+export function getBlinkGuardedGoals(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): Map<string, string> {
+  const guarded = new Map<string, string>();
+  const goals = getGoalCells(objects);
+  for (const blink of getBlinkCells(objects)) {
+    let best: { goalKey: string; distance: number } | null = null;
+    for (const goal of goals) {
+      const { distance } = wallAwareDistance(blink, goal, walls, height, weirdWalls);
+      if (distance <= 2 && (!best || distance < best.distance)) best = { goalKey: cellKey(goal), distance };
+    }
+    if (best) guarded.set(cellKey(blink), best.goalKey);
+  }
+  return guarded;
+}
+export function blinkGuardsGoalRuleIsValid(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): boolean {
+  const blinks = getBlinkCells(objects);
+  if (!blinks.length) return true;
+  const guarded = getBlinkGuardedGoals(objects, walls, height, weirdWalls);
+  return blinks.every(blink => guarded.has(cellKey(blink)));
+}
+
+function wardsReachableWithoutVoidlord(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): boolean {
+  const start = getStartCell(objects);
+  const voidCell = getCellsBySpecificType(objects, "VOID")[0];
+  const wards = getCellsBySpecificType(objects, "WARD");
+  if (!voidCell || !wards.length) return true;
+  return wards.every(w => Number.isFinite(wallAwareDistance(start, w, walls, height, weirdWalls, cellKey(voidCell)).distance));
+}
+
+// ─── Peril Rule path finding ──────────────────────────────────────────────────
+
+function terrainRegionId(cell: Cell, objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): string {
+  const obj = objects.get(cellKey(cell));
+  if (obj?.subtype !== "TERRAIN") return cellKey(cell);
+  const type = obj.specificType;
+  const visited = new Set<string>([cellKey(cell)]);
+  const queue: Cell[] = [cell];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    for (const n of orthogonalNeighbors(cur, height)) {
+      if (wallExistsBetween(cur, n, walls, weirdWalls)) continue;
+      const nk = cellKey(n);
+      if (visited.has(nk)) continue;
+      const nObj = objects.get(nk);
+      if (nObj?.subtype === "TERRAIN" && nObj.specificType === type) { visited.add(nk); queue.push(n); }
+    }
+  }
+  return [...visited].sort().join("+");
+}
+
+function hazardCategoryForPathCell(cell: Cell, objects: Map<string, MapObject>, start: Cell, goal: Cell, walls?: Set<string>, height = STD_HEIGHT, weirdWalls?: Map<string, WeirdWallType>): string | null {
+  const ck = cellKey(cell);
+  if (ck === cellKey(start) || ck === cellKey(goal)) return null;
+  const obj = objects.get(ck);
+  if (!obj) return null;
+  if (obj.subtype === "MONSTER") return "MONSTER";
+  if (obj.subtype === "TRAP") return "TRAP";
+  if (obj.subtype === "TERRAIN") return `TERRAIN:${walls ? terrainRegionId(cell, objects, walls, height, weirdWalls) : ck}`;
+  if (obj.subtype === "BOSS" || obj.specificType === "PEDE") return "MONSTER";
+  return null;
+}
+function hazardSetKey(seen: Set<string>): string { return [...seen].sort().join(","); }
+function pathHazardCounts(path: Cell[], objects: Map<string, MapObject>, start: Cell, goal: Cell, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): Map<string, number> {
+  const counts = new Map<string, number>();
+  const parentSeen = new Set<string>();
+  for (const cell of path) {
+    const hz = hazardCategoryForPathCell(cell, objects, start, goal, walls, height, weirdWalls);
+    if (!hz) continue;
+    const parent = hz.startsWith("TERRAIN:") ? "TERRAIN" : hz;
+    if (!parentSeen.has(hz)) counts.set(parent, (counts.get(parent) ?? 0) + 1);
+    parentSeen.add(hz);
+  }
+  return counts;
+}
+
+export function isValidGoalPath(start: Cell, goal: Cell, objects: Map<string, MapObject>, walls: Set<string>, height = STD_HEIGHT, weirdWalls?: Map<string, WeirdWallType>): { valid: boolean; path: Cell[]; counts: Map<string, number> } {
+  const startKey = cellKey(start), goalKey = cellKey(goal);
+  type State = { cell: Cell; seenParents: Set<string>; seenTerrainRegions: Set<string>; path: Cell[] };
+  const queue: State[] = [{ cell: start, seenParents: new Set(), seenTerrainRegions: new Set(), path: [start] }];
+  const visited = new Set<string>([`${startKey}##`]);
+
+  while (queue.length) {
+    const current = queue.shift()!;
+    if (cellKey(current.cell) === goalKey) return { valid: true, path: current.path, counts: pathHazardCounts(current.path, objects, start, goal, walls, height, weirdWalls) };
+
+    for (const neighbor of orthogonalNeighbors(current.cell, height)) {
+      if (wallExistsBetween(current.cell, neighbor, walls, weirdWalls)) continue;
+      const nextParents = new Set(current.seenParents);
+      const nextTerrainRegions = new Set(current.seenTerrainRegions);
+      const hz = hazardCategoryForPathCell(neighbor, objects, start, goal, walls, height, weirdWalls);
+
+      if (hz) {
+        if (hz.startsWith("TERRAIN:")) {
+          const region = hz.slice("TERRAIN:".length);
+          if (!nextTerrainRegions.has(region) && nextParents.has("TERRAIN")) continue;
+          nextTerrainRegions.add(region);
+          nextParents.add("TERRAIN");
+        } else {
+          if (nextParents.has(hz)) continue;
+          nextParents.add(hz);
+        }
+      }
+
+      const nk = cellKey(neighbor);
+      const stateKey = `${nk}#${hazardSetKey(nextParents)}#${hazardSetKey(nextTerrainRegions)}`;
+      if (visited.has(stateKey)) continue;
+      visited.add(stateKey);
+      queue.push({ cell: neighbor, seenParents: nextParents, seenTerrainRegions: nextTerrainRegions, path: [...current.path, neighbor] });
+    }
+  }
+  return { valid: false, path: [], counts: new Map() };
+}
+
+function allGoalsHaveValidPaths(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): { ok: boolean; linePaths: Map<string, Cell[]> } {
+  const start = getStartCell(objects);
+  const linePaths = new Map<string, Cell[]>();
+  for (const goal of getGoalCells(objects)) {
+    const { valid, path } = isValidGoalPath(start, goal, objects, walls, height, weirdWalls);
+    linePaths.set(cellKey(goal), path);
+    if (!valid) return { ok: false, linePaths };
+  }
+  return { ok: true, linePaths };
+}
+
+function goalsAreNotAdjacent(objects: Map<string, MapObject>, height: number): boolean {
+  const goals = getGoalCells(objects);
+  const goalKeys = new Set(goals.map(cellKey));
+  for (const goal of goals) {
+    for (const neighbor of orthogonalNeighbors(goal, height)) {
+      if (goalKeys.has(cellKey(neighbor))) return false;
+    }
+  }
+  return true;
+}
+
+// ─── Chest difficulty scoring ────────────────────────────────────────────────
+
+function countTurns(path: Cell[]): number {
+  let turns = 0, prevDir: string | null = null;
+  for (let i = 1; i < path.length; i++) {
+    const dx = path[i][0] - path[i - 1][0], dy = path[i][1] - path[i - 1][1];
+    const dir = `${dx},${dy}`;
+    if (prevDir !== null && dir !== prevDir) turns++;
+    prevDir = dir;
+  }
+  return turns;
+}
+function isEmptyCell(cell: Cell, objects: Map<string, MapObject>): boolean { return !objects.has(cellKey(cell)); }
+function routeWallPressure(path: Cell[], objects: Map<string, MapObject>, walls: Set<string>, height: number): number {
+  const scrounge = calculateScroungeValues(walls, height);
+  let pressure = 0;
+  for (const cell of path) if (isEmptyCell(cell, objects)) pressure += scrounge.get(cellKey(cell)) ?? 0;
+  return pressure;
+}
+function nearbyEmptyScrounge(cell: Cell, objects: Map<string, MapObject>, walls: Set<string>, height: number): number {
+  const scrounge = calculateScroungeValues(walls, height);
+  let total = 0;
+  for (const neighbor of orthogonalNeighbors(cell, height)) if (isEmptyCell(neighbor, objects)) total += scrounge.get(cellKey(neighbor)) ?? 0;
+  return total;
+}
+function routeHazardCount(path: Cell[], objects: Map<string, MapObject>, start: Cell, goal: Cell, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): number {
+  const counts = pathHazardCounts(path, objects, start, goal, walls, height, weirdWalls);
+  return [...counts.values()].reduce((a, b) => a + b, 0);
+}
+
+export function calculateChestDifficultyScores(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): ChestDifficultyScore[] {
+  const start = getStartCell(objects);
+  const scores: ChestDifficultyScore[] = [];
+  for (const [key, obj] of objects) {
+    if (obj.subtype !== "TREASURE") continue;
+    const cell = parseKey(key);
+    const { valid, path } = isValidGoalPath(start, cell, objects, walls, height, weirdWalls);
+    const distance = valid ? path.length - 1 : Number.POSITIVE_INFINITY;
+    const turns = valid ? countTurns(path) : 0;
+    const pressure = valid ? routeWallPressure(path, objects, walls, height) : 0;
+    const nearby = nearbyEmptyScrounge(cell, objects, walls, height);
+    const hazards = valid ? routeHazardCount(path, objects, start, cell, walls, height, weirdWalls) : 0;
+    const score = valid ? distance + turns + pressure * 0.35 + nearby * 0.35 + hazards * 1.25 : Number.POSITIVE_INFINITY;
+    const explanation = `distance ${distance}, turns ${turns}, route wall pressure ${pressure}, nearby empty scrounge ${nearby}, route hazards ${hazards}`;
+    scores.push({ cell, name: obj.name, distance, turns, routeWallPressure: pressure, nearbyEmptyScrounge: nearby, routeHazards: hazards, score, explanation });
+  }
+  return scores.sort((a, b) => a.name.localeCompare(b.name));
+}
+function chestScoreStats(scores: ChestDifficultyScore[]) {
+  const finiteScores = scores.map(s => s.score).filter(Number.isFinite);
+  if (finiteScores.length === 0 || finiteScores.length !== scores.length) return { average: Infinity, easiest: Infinity, hardest: Infinity, spread: Infinity };
+  const easiest = Math.min(...finiteScores), hardest = Math.max(...finiteScores);
+  const average = finiteScores.reduce((sum, s) => sum + s, 0) / finiteScores.length;
+  return { average, easiest, hardest, spread: hardest - easiest };
+}
+const CHEST_DIFFICULTY_RANK: Record<ChestDifficulty, number> = { RANDOM: 0, EASY: 1, MEDIUM: 2, HARD: 3, BRUTAL: 4 };
+const CHEST_SCORE_RANGES: Record<Exclude<ChestDifficulty, "RANDOM">, { min: number; max: number }> = {
+  EASY: { min: 0, max: 6 }, MEDIUM: { min: 7, max: 11 }, HARD: { min: 12, max: 16 }, BRUTAL: { min: 17, max: Infinity },
+};
+const CHEST_SPREAD_LIMITS: Record<Exclude<ChestDifficulty, "RANDOM">, Record<ChestSpread, number>> = {
+  EASY: { BALANCED: 3, SWINGY: 6 }, MEDIUM: { BALANCED: 4, SWINGY: 8 }, HARD: { BALANCED: 4, SWINGY: 10 }, BRUTAL: { BALANCED: 5, SWINGY: 12 },
+};
+function scoreRangeCenter(difficulty: Exclude<ChestDifficulty, "RANDOM">): number { const r = CHEST_SCORE_RANGES[difficulty]; return Number.isFinite(r.max) ? (r.min + r.max) / 2 : r.min + 3; }
+function chestScoresMatchDifficulty(scores: ChestDifficultyScore[], difficulty: Exclude<ChestDifficulty, "RANDOM">, spreadMode: ChestSpread): boolean {
+  const { average, easiest, spread } = chestScoreStats(scores);
+  if (!Number.isFinite(average)) return false;
+  const range = CHEST_SCORE_RANGES[difficulty];
+  if (spread > CHEST_SPREAD_LIMITS[difficulty][spreadMode]) return false;
+  if (average < range.min || average > range.max) return false;
+  if (difficulty === "BRUTAL") return easiest >= 14;
+  if (difficulty === "HARD") return easiest >= 9;
+  if (difficulty === "MEDIUM") return easiest >= 4;
+  return true;
+}
+function achievedChestDifficulty(scores: ChestDifficultyScore[], spreadMode: ChestSpread): Exclude<ChestDifficulty, "RANDOM"> {
+  if (chestScoresMatchDifficulty(scores, "BRUTAL", spreadMode)) return "BRUTAL";
+  if (chestScoresMatchDifficulty(scores, "HARD", spreadMode)) return "HARD";
+  if (chestScoresMatchDifficulty(scores, "MEDIUM", spreadMode)) return "MEDIUM";
+  return "EASY";
+}
+function candidateChestFitScore(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread): number {
+  const { average, easiest, spread } = chestScoreStats(scores);
+  if (!Number.isFinite(average)) return -Infinity;
+  if (requested === "RANDOM") return 0;
+  const target = scoreRangeCenter(requested);
+  const spreadLimit = CHEST_SPREAD_LIMITS[requested][spreadMode];
+  const closenessPenalty = Math.abs(average - target) * 4;
+  const spreadPenalty = Math.max(0, spread - spreadLimit) * 5 + spread * (spreadMode === "BALANCED" ? 0.8 : 0.25);
+  const achievedRank = CHEST_DIFFICULTY_RANK[achievedChestDifficulty(scores, spreadMode)];
+  const requestedRank = CHEST_DIFFICULTY_RANK[requested];
+  const rankPenalty = Math.abs(achievedRank - requestedRank) * 15;
+  return 150 - closenessPenalty - spreadPenalty - rankPenalty + easiest * 0.25;
+}
+function chestDifficultySummary(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread): ChestDifficultySummary {
+  const { average, easiest, hardest, spread } = chestScoreStats(scores);
+  const achieved = requested === "RANDOM" ? "RANDOM" : achievedChestDifficulty(scores, spreadMode);
+  const downgraded = requested !== "RANDOM" && CHEST_DIFFICULTY_RANK[achieved] < CHEST_DIFFICULTY_RANK[requested];
+  const notice = downgraded ? `Requested ${requested}, but only ${achieved} chest placement could be satisfied within the generation limit. The map was downgraded.` : null;
+  return { requested, achieved, average, easiest, hardest, spread, downgraded, notice };
+}
+
+function buildGeneratedMap(objects: Map<string, MapObject>, walls: Set<string>, weirdWalls: Map<string, WeirdWallType>, linePaths: Map<string, Cell[]>, attempts: number, seed: number | null, height: number, progressionLevel: ProgressionLevel, requestedChestDifficulty: ChestDifficulty, chestSpread: ChestSpread, kickstarterEnabled: boolean, challengeType: ChallengeSelection, terrainEnabled: boolean, terrainTypes: string[], weirdWallsSelection: WeirdWallSelection, bossMonster: BossSelection, biggerDungeons: boolean): GeneratedMap {
+  const chestDifficultyScores = calculateChestDifficultyScores(objects, walls, height, weirdWalls);
+  const summary = chestDifficultySummary(chestDifficultyScores, requestedChestDifficulty, chestSpread);
+  return { objects, walls, weirdWalls, linePaths, attempts, seed, height, progressionLevel, kickstarterEnabled, challengeType, terrainEnabled, terrainTypes, weirdWallsSelection, bossMonster, biggerDungeons, chestDifficulty: summary.achieved, requestedChestDifficulty, chestSpread, chestDifficultyScores, chestDifficultySummary: summary, blinkGuardedGoals: getBlinkGuardedGoals(objects, walls, height, weirdWalls) };
+}
+
+// ─── Validation ───────────────────────────────────────────────────────────────
+
+export interface ValidationResult { valid: boolean; errors: string[]; linePaths: Map<string, Cell[]>; }
+export function validateMap(objects: Map<string, MapObject>, walls: Set<string>, monsterTypes: string[], trapTypes: string[], minWalls: number, maxWalls: number, height: number, expectedTreasures = 3, weirdWalls: Map<string, WeirdWallType> = new Map(), allowAdjacentGoals = false): ValidationResult {
+  const errors: string[] = [];
+  let starts = 0, exits = 0, treasures = 0, monsters = 0, traps = 0;
+  const placedMonsters: string[] = [], placedTraps: string[] = [];
+  for (const obj of objects.values()) {
+    if (obj.category === "START") starts++;
+    if (obj.subtype === "EXIT") exits++;
+    if (obj.subtype === "TREASURE") treasures++;
+    if (obj.subtype === "MONSTER") { monsters++; placedMonsters.push(obj.specificType); }
+    if (obj.subtype === "TRAP") { traps++; placedTraps.push(obj.specificType); }
+  }
+  if (starts !== 1) errors.push(`Expected 1 START, found ${starts}.`);
+  if (exits !== 1) errors.push(`Expected 1 EXIT, found ${exits}.`);
+  if (treasures !== expectedTreasures) errors.push(`Expected ${expectedTreasures} TREASURES, found ${treasures}.`);
+  if (monsters !== monsterTypes.length) errors.push(`Expected ${monsterTypes.length} MONSTERS, found ${monsters}.`);
+  if (traps !== trapTypes.length) errors.push(`Expected ${trapTypes.length} TRAPS, found ${traps}.`);
+  if (JSON.stringify([...monsterTypes].sort()) !== JSON.stringify([...placedMonsters].sort())) errors.push(`Monster type mismatch.`);
+  if (JSON.stringify([...trapTypes].sort()) !== JSON.stringify([...placedTraps].sort())) errors.push(`Trap type mismatch.`);
+  if (!(minWalls <= walls.size && walls.size <= maxWalls)) errors.push(`Wall count must be between ${minWalls} and ${maxWalls}; found ${walls.size}.`);
+  if (!allowAdjacentGoals && !goalsAreNotAdjacent(objects, height)) errors.push("Two GOALS may not be orthogonally adjacent unless Chest Difficulty is Easy.");
+
+  if (!isBoardFullyConnected(walls, height, weirdWalls)) errors.push("Board is not fully connected.");
+  if (!blinkNotAdjacentToStartRuleIsValid(objects, walls)) errors.push("A BLINK trap is adjacent to START without a separating wall.");
+  if (!blinkGuardsGoalRuleIsValid(objects, walls, height, weirdWalls)) errors.push("Every BLINK trap must guard a GOAL within 2 wall-aware steps.");
+  if (!crushingWallsPlacementIsValid(objects, walls, height)) errors.push("Crushing Walls must have left+right walls or top+bottom walls.");
+  if (!whisperingMobPlacementIsValid(objects, walls, height, weirdWalls)) errors.push("Whispering Mob must be placed in a dead end with three blocked sides.");
+  if (!wardsReachableWithoutVoidlord(objects, walls, height, weirdWalls)) errors.push("Each Ward must be reachable from START without passing through Voidlord.");
+
+  for (const wk of weirdWalls.keys()) if (weirdWallTouchesTerrain(wk, objects)) errors.push("A Weird Wall is adjacent to Terrain.");
+  if (!weirdWallsAreMeaningful(objects, walls, height, weirdWalls)) errors.push("Every Weird Wall must be a meaningful blocker/cut-edge with its required placement rules satisfied.");
+
+  const { ok, linePaths } = allGoalsHaveValidPaths(objects, walls, height, weirdWalls);
+  if (!ok) errors.push("At least one GOAL does not have a valid orthogonal path to START under the Peril Rule.");
+  return { valid: errors.length === 0, errors, linePaths };
+}
+
+// ─── Main generator ───────────────────────────────────────────────────────────
+
+export function generateMap(options: GenerateOptions = {}): GeneratedMap {
+  const profile = boardProfile(options.biggerDungeons ?? options.deeperDungeon ?? false);
+  const {
+    seed = null,
+    progressionLevel = "BASE",
+    kickstarterEnabled = false,
+    biggerDungeons = options.deeperDungeon ?? false,
+    challengeType = "NONE",
+    monsterTypes = defaultMonsterSelection(progressionLevel, profile.monsterCount, kickstarterEnabled),
+    trapTypes = defaultTrapSelection(progressionLevel, profile.trapCount, kickstarterEnabled),
+    minWalls = profile.minWalls,
+    maxWalls = profile.maxWalls,
+    exactWalls = null,
+    maxAttempts = 50_000,
+    chestDifficulty = "MEDIUM",
+    chestSpread = "BALANCED",
+    terrainEnabled = false,
+    terrainTypes = ["RANDOM", "RANDOM", "RANDOM"],
+    weirdWalls = "NONE",
+    bossMonster = "NONE",
+  } = options;
+  const height = profile.height;
+  const weirdSelection = weirdWalls as WeirdWallSelection;
+  const bossSelection = bossMonster as BossSelection;
+  const allowAdjacentGoals = chestDifficulty === "EASY";
+
+  if (exactWalls !== null && !(minWalls <= exactWalls && exactWalls <= maxWalls)) throw new Error(`exactWalls must be between ${minWalls} and ${maxWalls}.`);
+  if (isProgressionAtLeast(progressionLevel, "3")) {
+    if (new Set(monsterTypes).size !== monsterTypes.length) throw new Error("Box 3+ requires all selected monsters to be unique.");
+    if (new Set(trapTypes).size !== trapTypes.length) throw new Error("Box 3+ requires all selected traps to be unique.");
+  }
+  const unlocked = getUnlockedHazards(progressionLevel, kickstarterEnabled);
+  for (const monster of monsterTypes) if (!unlocked.monsters.includes(monster as MonsterType)) throw new Error(`${monster} is not unlocked at ${progressionLabel(progressionLevel)}.`);
+  for (const trap of trapTypes) if (!unlocked.traps.includes(trap as TrapType)) throw new Error(`${trap} is not unlocked at ${progressionLabel(progressionLevel)}.`);
+  if (!isProgressionAtLeast(progressionLevel, "DEEPER")) {
+    if (challengeType !== "NONE") throw new Error("Challenges require Deeper.");
+    if (terrainEnabled) throw new Error("Terrain requires Deeper.");
+    if (weirdSelection !== "NONE") throw new Error("Weird Walls require Deeper.");
+    if (bossSelection !== "NONE") throw new Error("Boss Monsters require Deeper.");
+  }
+  if (bossSelection === "PEDE" && !kickstarterEnabled) throw new Error("Skelepede requires KSE.");
+
+  const resolvedSeed = seed ?? Math.floor(Math.random() * 2 ** 32);
+  const rng = createRng(resolvedSeed);
+  let bestValid: GeneratedMap | null = null;
+  let bestFit = -Infinity;
+  let validCandidates = 0;
+  const desiredValidCandidates = chestDifficulty === "BRUTAL" ? 500 : chestDifficulty === "RANDOM" ? 1 : 400;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const { objects, resolvedBoss } = placeBaseObjects(rng, monsterTypes, trapTypes, height, profile.chestCount, challengeType, bossSelection, kickstarterEnabled);
+      const wallCount = exactWalls ?? rng.randInt(minWalls, maxWalls);
+      const regularWalls = placeWalls(rng, objects, wallCount, height);
+      const weirdWallMap = placeWeirdWalls(rng, weirdSelection, objects, regularWalls, height);
+      placeTerrain(rng, objects, regularWalls, weirdWallMap, height, terrainEnabled, terrainTypes, resolvedBoss);
+
+      const { valid, linePaths } = validateMap(objects, regularWalls, monsterTypes, trapTypes, minWalls, maxWalls, height, profile.chestCount, weirdWallMap, allowAdjacentGoals);
+      if (!valid) continue;
+      const candidate = buildGeneratedMap(objects, regularWalls, weirdWallMap, linePaths, attempt, resolvedSeed, height, progressionLevel, chestDifficulty, chestSpread, kickstarterEnabled, challengeType, terrainEnabled, terrainTypes, weirdSelection, resolvedBoss, biggerDungeons);
+      validCandidates++;
+      if (chestDifficulty === "RANDOM") return candidate;
+      const fit = candidateChestFitScore(candidate.chestDifficultyScores, chestDifficulty, chestSpread);
+      if (fit > bestFit) { bestFit = fit; bestValid = candidate; }
+      if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, chestDifficulty, chestSpread) && validCandidates >= 75) return candidate;
+      if (validCandidates >= desiredValidCandidates) break;
+    } catch {
+      continue;
+    }
+  }
+  if (bestValid) return bestValid;
+  throw new Error(`Could not generate a valid map after ${maxAttempts.toLocaleString()} attempts.`);
+}
+
+export function rerollChestsOnly(current: GeneratedMap, options: Partial<GenerateOptions> = {}): GeneratedMap {
+  const requestedChestDifficulty = options.chestDifficulty ?? current.requestedChestDifficulty ?? current.chestDifficulty;
+  const chestSpread = options.chestSpread ?? current.chestSpread ?? "BALANCED";
+  const maxAttempts = options.maxAttempts ?? 20_000;
+  const seed = options.seed ?? Math.floor(Math.random() * 2 ** 32);
+  const rng = createRng(seed);
+  const monsterTypes = Array.from(current.objects.values()).filter(obj => obj.subtype === "MONSTER").map(obj => obj.specificType as string);
+  const trapTypes = Array.from(current.objects.values()).filter(obj => obj.subtype === "TRAP").map(obj => obj.specificType as string);
+  let bestValid: GeneratedMap | null = null, bestFit = -Infinity;
+  const baseObjects = new Map<string, MapObject>();
+  for (const [key, obj] of current.objects) if (obj.subtype !== "TREASURE") baseObjects.set(key, obj);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const objects = new Map(baseObjects);
+    const freeCells = rng.shuffle(allCells(current.height).filter(cell => !objects.has(cellKey(cell))));
+    const chestCount = current.biggerDungeons ? 4 : 3;
+    for (let i = 1; i <= chestCount; i++) {
+      const cell = freeCells.pop();
+      if (!cell) break;
+      objects.set(cellKey(cell), { category: "GOAL", subtype: "TREASURE", specificType: "TREASURE", name: `CHEST ${i}` });
+    }
+    const { valid, linePaths } = validateMap(objects, current.walls, monsterTypes, trapTypes, current.walls.size, current.walls.size, current.height, chestCount, current.weirdWalls ?? new Map(), requestedChestDifficulty === "EASY");
+    if (!valid) continue;
+    const candidate = buildGeneratedMap(objects, current.walls, current.weirdWalls ?? new Map(), linePaths, attempt, seed, current.height, current.progressionLevel, requestedChestDifficulty, chestSpread, current.kickstarterEnabled, current.challengeType, current.terrainEnabled, current.terrainTypes, current.weirdWallsSelection, current.bossMonster, current.biggerDungeons);
+    if (requestedChestDifficulty === "RANDOM") return candidate;
+    const fit = candidateChestFitScore(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread);
+    if (fit > bestFit) { bestFit = fit; bestValid = candidate; }
+    if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread)) return candidate;
+  }
+  if (bestValid) return bestValid;
+  throw new Error(`Could not reroll chests after ${maxAttempts.toLocaleString()} attempts.`);
+}
+
+
+export type RerollPlacementSelection = {
+  start?: boolean;
+  exit?: boolean;
+  chests?: boolean;
+  monsters?: boolean;
+  traps?: boolean;
+};
+
+function shouldMoveForReroll(obj: MapObject, selection: RerollPlacementSelection): boolean {
+  if (selection.start && obj.category === "START") return true;
+  if (selection.exit && obj.subtype === "EXIT") return true;
+  if (selection.chests && obj.subtype === "TREASURE") return true;
+  if (selection.monsters && obj.subtype === "MONSTER") return true;
+  if (selection.traps && obj.subtype === "TRAP") return true;
+  return false;
+}
+
+function rerollPlacementSignature(objects: Map<string, MapObject>, selection: RerollPlacementSelection): string {
+  return Array.from(objects.entries())
+    .filter(([, obj]) => shouldMoveForReroll(obj, selection))
+    .map(([key, obj]) => `${obj.category}:${obj.subtype}:${obj.specificType}:${obj.name}@${key}`)
+    .sort()
+    .join("|");
+}
+
+export function rerollPlacements(current: GeneratedMap, selection: RerollPlacementSelection, options: Partial<GenerateOptions> = {}): GeneratedMap {
+  const selectedCount = Object.values(selection).filter(Boolean).length;
+  if (selectedCount === 0) throw new Error("Choose at least one placement type to reroll.");
+
+  const requestedChestDifficulty = options.chestDifficulty ?? current.requestedChestDifficulty ?? current.chestDifficulty;
+  const chestSpread = options.chestSpread ?? current.chestSpread ?? "BALANCED";
+  const maxAttempts = options.maxAttempts ?? 20_000;
+  const seed = options.seed ?? Math.floor(Math.random() * 2 ** 32);
+  const rng = createRng(seed);
+
+  // Keep selected hazard TYPES exactly as they currently are. Rerolling placement should not randomize types.
+  const monsterTypes = Array.from(current.objects.values()).filter(obj => obj.subtype === "MONSTER").map(obj => obj.specificType as string);
+  const trapTypes = Array.from(current.objects.values()).filter(obj => obj.subtype === "TRAP").map(obj => obj.specificType as string);
+  const chestCount = current.biggerDungeons ? 4 : 3;
+  let bestValid: GeneratedMap | null = null;
+  let bestFit = -Infinity;
+
+  const lockedObjects = new Map<string, MapObject>();
+  const movingObjects: MapObject[] = [];
+  const originalSignature = rerollPlacementSignature(current.objects, selection);
+  for (const [key, obj] of current.objects) {
+    if (shouldMoveForReroll(obj, selection)) movingObjects.push(obj);
+    else lockedObjects.set(key, obj);
+  }
+
+  if (movingObjects.length === 0) throw new Error("The selected reroll option has no matching features on this map.");
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const objects = new Map(lockedObjects);
+    const freeCells = rng.shuffle(allCells(current.height).filter(cell => !objects.has(cellKey(cell))));
+    let failed = false;
+
+    for (const obj of movingObjects) {
+      const cell = freeCells.pop();
+      if (!cell) { failed = true; break; }
+      objects.set(cellKey(cell), obj);
+    }
+    if (failed) continue;
+
+    const { valid, linePaths } = validateMap(objects, current.walls, monsterTypes, trapTypes, current.walls.size, current.walls.size, current.height, chestCount, current.weirdWalls ?? new Map(), requestedChestDifficulty === "EASY");
+    if (!valid) continue;
+    if (rerollPlacementSignature(objects, selection) === originalSignature) continue;
+
+    const candidate = buildGeneratedMap(objects, current.walls, current.weirdWalls ?? new Map(), linePaths, attempt, seed, current.height, current.progressionLevel, requestedChestDifficulty, chestSpread, current.kickstarterEnabled, current.challengeType, current.terrainEnabled, current.terrainTypes, current.weirdWallsSelection, current.bossMonster, current.biggerDungeons);
+    if (requestedChestDifficulty === "RANDOM" || !selection.chests) return candidate;
+    const fit = candidateChestFitScore(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread);
+    if (fit > bestFit) { bestFit = fit; bestValid = candidate; }
+    if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread)) return candidate;
+  }
+
+  if (bestValid) return bestValid;
+  const locked = Object.entries(selection).filter(([, v]) => !v).map(([k]) => k).join(", ") || "none";
+  throw new Error(`Could not reroll the selected placements into different valid cells while preserving locked items (${locked}). Change your reroll selection or generate a new map.`);
+}
+
+export function cellSymbol(objects: Map<string, MapObject>, cell: Cell): string {
+  const obj = objects.get(cellKey(cell));
+  if (!obj) return coord(cell);
+  if (obj.category === "START") return "S";
+  if (obj.subtype === "EXIT") return "E";
+  if (obj.subtype === "TREASURE") return "C";
+  if (obj.subtype === "TERRAIN") return "~";
+  if (obj.subtype === "BOSS") return "!";
+  if (obj.specificType === "PEDE") return "!";
+  if (obj.specificType === "BLOB") return "B";
+  if (obj.specificType === "TANGLETHORN") return "T";
+  if (obj.specificType === "AUTOFLAIL") return "A";
+  if (obj.specificType === "GOLEM") return "G";
+  if (obj.specificType === "MOB") return "M";
+  if (obj.specificType === "HULK") return "H";
+  if (obj.specificType === "BLINK") return "K";
+  if (obj.specificType === "PIT") return "P";
+  if (obj.specificType === "SWARM") return "W";
+  if (obj.specificType === "WALLS") return "X";
+  if (obj.specificType === "MAD") return "D";
+  return "?";
+}
+
+export { allPossibleInternalWalls };

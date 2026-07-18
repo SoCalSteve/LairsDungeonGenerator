@@ -1,0 +1,159 @@
+@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=IM+Fell+English:ital@0;1&family=Spline+Sans+Mono:wght@400;600&display=swap');
+
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@plugin "@tailwindcss/typography";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-card-border: hsl(var(--card-border));
+
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-popover-border: hsl(var(--popover-border));
+
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-primary-border: var(--primary-border);
+
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-secondary-border: var(--secondary-border);
+
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-muted-border: var(--muted-border);
+
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-accent-border: var(--accent-border);
+
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-destructive-border: var(--destructive-border);
+
+  --font-sans: var(--app-font-sans);
+  --font-serif: var(--app-font-serif);
+  --font-mono: var(--app-font-mono);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  --button-outline: rgba(0, 0, 0, 0.1);
+  --badge-outline: rgba(0, 0, 0, 0.05);
+  --opaque-button-border-intensity: -8;
+  --elevate-1: rgba(0, 0, 0, 0.03);
+  --elevate-2: rgba(0, 0, 0, 0.08);
+
+  --background: 40 20% 90%;
+  --foreground: 30 11% 9%;
+  --border: 40 15% 80%;
+  --card: 40 25% 95%;
+  --card-foreground: 30 11% 9%;
+  --card-border: 40 15% 85%;
+  --popover: 40 25% 95%;
+  --popover-foreground: 30 11% 9%;
+  --popover-border: 40 15% 85%;
+  --primary: 30 90% 40%;
+  --primary-foreground: 40 20% 95%;
+  --secondary: 40 10% 80%;
+  --secondary-foreground: 30 11% 9%;
+  --muted: 40 10% 85%;
+  --muted-foreground: 30 11% 40%;
+  --accent: 30 50% 50%;
+  --accent-foreground: 40 20% 95%;
+  --destructive: 0 70% 40%;
+  --destructive-foreground: 40 20% 95%;
+  --input: 40 15% 80%;
+  --ring: 30 90% 40%;
+
+  --primary-border: hsl(var(--primary));
+  --secondary-border: hsl(var(--secondary));
+  --muted-border: hsl(var(--muted));
+  --accent-border: hsl(var(--accent));
+  --destructive-border: hsl(var(--destructive));
+
+  --app-font-sans: 'Inter', sans-serif;
+  --app-font-serif: 'IM Fell English', serif;
+  --app-font-mono: 'Spline Sans Mono', monospace;
+  --radius: 0.25rem;
+}
+
+.dark {
+  --button-outline: rgba(255, 255, 255, 0.1);
+  --badge-outline: rgba(255, 255, 255, 0.05);
+  --opaque-button-border-intensity: 9;
+  --elevate-1: rgba(255, 255, 255, 0.04);
+  --elevate-2: rgba(255, 255, 255, 0.09);
+
+  --background: 24 15% 8%;
+  --foreground: 38 25% 75%;
+  --border: 24 15% 15%;
+  --card: 24 15% 10%;
+  --card-foreground: 38 25% 75%;
+  --card-border: 24 15% 18%;
+
+  --popover: 24 15% 10%;
+  --popover-foreground: 38 25% 75%;
+  --popover-border: 24 15% 18%;
+
+  --primary: 32 75% 45%;
+  --primary-foreground: 24 15% 8%;
+
+  --secondary: 24 10% 15%;
+  --secondary-foreground: 38 25% 75%;
+
+  --muted: 24 10% 12%;
+  --muted-foreground: 38 15% 55%;
+
+  --accent: 32 75% 45%;
+  --accent-foreground: 24 15% 8%;
+
+  --destructive: 0 50% 30%;
+  --destructive-foreground: 38 25% 75%;
+
+  --input: 24 15% 18%;
+  --ring: 32 75% 45%;
+
+  --primary-border: hsl(var(--primary));
+  --secondary-border: hsl(var(--secondary));
+  --muted-border: hsl(var(--muted));
+  --accent-border: hsl(var(--accent));
+  --destructive-border: hsl(var(--destructive));
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply font-serif antialiased bg-background text-foreground;
+    color-scheme: dark;
+  }
+}
+
+.stone-texture {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.05'/%3E%3C/svg%3E");
+}
+
+.map-glow {
+  box-shadow: 0 0 40px -10px hsl(var(--primary) / 0.3);
+}
+
+.cell-hover:hover {
+  background-color: hsl(var(--primary) / 0.1);
+}
