@@ -15,6 +15,7 @@ import {
   BOSS_DISPLAY_NAMES,
   WEIRD_WALL_DISPLAY_NAMES,
   wallName,
+  chestScoreTier,
 } from '@/lib/generator';
 
 interface InfoPanelProps {
@@ -22,10 +23,8 @@ interface InfoPanelProps {
 }
 
 function ratingLabel(score: number): string {
-  if (score >= 17) return 'Brutal';
-  if (score >= 12) return 'Hard';
-  if (score >= 7) return 'Medium';
-  return 'Easy';
+  const tier = chestScoreTier(score);
+  return tier.charAt(0) + tier.slice(1).toLowerCase();
 }
 
 export default function InfoPanel({ map }: InfoPanelProps) {
