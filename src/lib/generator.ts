@@ -1198,16 +1198,18 @@ function countTurns(path: Cell[]): number {
   return turns;
 }
 function isEmptyCell(cell: Cell, objects: Map<string, MapObject>): boolean { return !objects.has(cellKey(cell)); }
-function routeWallPressure(path: Cell[], objects: Map<string, MapObject>, walls: Set<string>, height: number): number {
-  const scrounge = calculateScroungeValues(walls, height);
+function routeWallPressure(path: Cell[], objects: Map<string, MapObject>, scrounge: Map<string, number>): number {
   let pressure = 0;
   for (const cell of path) if (isEmptyCell(cell, objects)) pressure += scrounge.get(cellKey(cell)) ?? 0;
   return pressure;
 }
-function nearbyEmptyScrounge(cell: Cell, objects: Map<string, MapObject>, walls: Set<string>, height: number): number {
-  const scrounge = calculateScroungeValues(walls, height);
+function nearbyEmptyScrounge(cell: Cell, objects: Map<string, MapObject>, walls: Set<string>, height: number, scrounge?: Map<string, number>): number {
+  const scroungeMap = scrounge ?? calculateScroungeValues(walls, height);
   let total = 0;
-  for (const neighbor of orthogonalNeighbors(cell, height)) if (isEmptyCell(neighbor, objects)) total += scrounge.get(cellKey(neighbor)) ?? 0;
+  for (const neighbor of orthogonalNeighbors(cell, height)) {
+    if (wallExistsBetween(cell, neighbor, walls)) continue;
+    if (isEmptyCell(neighbor, objects)) total += scroungeMap.get(cellKey(neighbor)) ?? 0;
+  }
   return total;
 }
 function routeHazardCount(path: Cell[], objects: Map<string, MapObject>, start: Cell, goal: Cell, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): number {
@@ -1215,24 +1217,291 @@ function routeHazardCount(path: Cell[], objects: Map<string, MapObject>, start: 
   return [...counts.values()].reduce((a, b) => a + b, 0);
 }
 
+type CellHazardKind = "MONSTER" | "TRAP" | "TERRAIN" | null;
+
+function cellHazardKind(cell: Cell, objects: Map<string, MapObject>, startKey: string, goalKey: string): CellHazardKind {
+  const ck = cellKey(cell);
+  if (ck === startKey || ck === goalKey) return null;
+  const obj = objects.get(ck);
+  if (!obj) return null;
+  if (obj.subtype === "MONSTER" || obj.subtype === "BOSS" || obj.specificType === "PEDE") return "MONSTER";
+  if (obj.subtype === "TRAP") return "TRAP";
+  if (obj.subtype === "TERRAIN") return "TERRAIN";
+  return null;
+}
+
+function canReachAvoiding(
+  start: Cell,
+  goal: Cell,
+  walls: Set<string>,
+  height: number,
+  weirdWalls: Map<string, WeirdWallType> | undefined,
+  isBlocked: (cell: Cell) => boolean,
+): boolean {
+  const startKey = cellKey(start);
+  const goalKey = cellKey(goal);
+  if (startKey === goalKey) return true;
+  const visited = new Set<string>([startKey]);
+  const queue: Cell[] = [start];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    for (const next of orthogonalNeighbors(cur, height)) {
+      if (wallExistsBetween(cur, next, walls, weirdWalls)) continue;
+      const nk = cellKey(next);
+      if (visited.has(nk)) continue;
+      if (nk === goalKey) return true;
+      if (isBlocked(next)) continue;
+      visited.add(nk);
+      queue.push(next);
+    }
+  }
+  return false;
+}
+
+function minHazardPathStats(
+  start: Cell,
+  goal: Cell,
+  objects: Map<string, MapObject>,
+  walls: Set<string>,
+  height: number,
+  weirdWalls?: Map<string, WeirdWallType>,
+): { minHazards: number; steps: number } {
+  const startKey = cellKey(start);
+  const goalKey = cellKey(goal);
+  const HAZARD_COST = 1000;
+  const bestCost = new Map<string, number>([[startKey, 0]]);
+  const pq: Array<{ cell: Cell; key: string; cost: number; hazards: number; steps: number }> = [
+    { cell: start, key: startKey, cost: 0, hazards: 0, steps: 0 },
+  ];
+
+  while (pq.length) {
+    let bestIdx = 0;
+    for (let i = 1; i < pq.length; i++) if (pq[i].cost < pq[bestIdx].cost) bestIdx = i;
+    const cur = pq.splice(bestIdx, 1)[0];
+    if (cur.cost > (bestCost.get(cur.key) ?? Infinity)) continue;
+    if (cur.key === goalKey) return { minHazards: cur.hazards, steps: cur.steps };
+
+    const curObj = objects.get(cur.key);
+    for (const next of orthogonalNeighbors(cur.cell, height)) {
+      if (wallExistsBetween(cur.cell, next, walls, weirdWalls)) continue;
+      const nk = cellKey(next);
+      const kind = cellHazardKind(next, objects, startKey, goalKey);
+      let addHazard = 0;
+      if (kind === "MONSTER" || kind === "TRAP") {
+        addHazard = 1;
+      } else if (kind === "TERRAIN") {
+        const nextObj = objects.get(nk);
+        const sameTerrain = curObj?.subtype === "TERRAIN" && curObj.specificType === nextObj?.specificType;
+        if (!sameTerrain) addHazard = 1;
+      }
+      const nextHazards = cur.hazards + addHazard;
+      const nextSteps = cur.steps + 1;
+      const nextCost = nextHazards * HAZARD_COST + nextSteps;
+      if (nextCost < (bestCost.get(nk) ?? Infinity)) {
+        bestCost.set(nk, nextCost);
+        pq.push({ cell: next, key: nk, cost: nextCost, hazards: nextHazards, steps: nextSteps });
+      }
+    }
+  }
+  return { minHazards: Infinity, steps: Infinity };
+}
+
+function findMandatoryBottleneckCells(
+  start: Cell,
+  goal: Cell,
+  referencePath: Cell[],
+  walls: Set<string>,
+  height: number,
+  weirdWalls?: Map<string, WeirdWallType>,
+): Cell[] {
+  const startKey = cellKey(start);
+  const goalKey = cellKey(goal);
+  const dominators: Cell[] = [];
+  for (const c of referencePath) {
+    const ck = cellKey(c);
+    if (ck === startKey || ck === goalKey) continue;
+    if (!canReachAvoiding(start, goal, walls, height, weirdWalls, (cell) => cellKey(cell) === ck)) {
+      dominators.push(c);
+    }
+  }
+  return dominators;
+}
+
+function countBlockedSides(cell: Cell, walls: Set<string>, height: number): number {
+  let openRegular = 0;
+  for (const n of orthogonalNeighbors(cell, height)) {
+    if (!wallExistsBetween(cell, n, walls)) openRegular++;
+  }
+  return 4 - openRegular;
+}
+
+function weirdWallGatekeeping(
+  start: Cell,
+  goalKey: string,
+  walls: Set<string>,
+  height: number,
+  weirdWalls?: Map<string, WeirdWallType>,
+): { bonus: number; types: WeirdWallType[] } {
+  if (!weirdWalls || weirdWalls.size === 0) return { bonus: 0, types: [] };
+  const byType = new Map<WeirdWallType, Set<string>>();
+  for (const [edge, type] of weirdWalls) {
+    if (!byType.has(type)) byType.set(type, new Set());
+    byType.get(type)!.add(edge);
+  }
+  const gatedTypes: WeirdWallType[] = [];
+  let bonus = 0;
+  const typeWeight: Record<WeirdWallType, number> = {
+    SECRET: 2.0,
+    GATE: 2.0,
+    PORTCULLIS: 1.5,
+    VEIL: 1.5,
+  };
+  for (const [type, edges] of byType) {
+    const comp = componentFromWithClosedEdges(start, walls, height, edges);
+    if (!comp.has(goalKey)) {
+      gatedTypes.push(type);
+      bonus += typeWeight[type];
+    }
+  }
+  return { bonus: Math.min(bonus, 3.0), types: gatedTypes };
+}
+
 export function calculateChestDifficultyScores(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): ChestDifficultyScore[] {
   const start = getStartCell(objects);
+  const startKey = cellKey(start);
+  const scrounge = calculateScroungeValues(walls, height);
+  const blinkGuarded = getBlinkGuardedGoals(objects, walls, height, weirdWalls);
+  const blinkGuardedGoalKeys = new Set<string>(blinkGuarded.values());
   const scores: ChestDifficultyScore[] = [];
+
   for (const [key, obj] of objects) {
     if (obj.subtype !== "TREASURE") continue;
     const cell = parseKey(key);
     const { valid, path } = isValidGoalPath(start, cell, objects, walls, height, weirdWalls);
     const distance = valid ? path.length - 1 : Number.POSITIVE_INFINITY;
     const turns = valid ? countTurns(path) : 0;
-    const pressure = valid ? routeWallPressure(path, objects, walls, height) : 0;
-    const nearby = nearbyEmptyScrounge(cell, objects, walls, height);
+    const pressure = valid ? routeWallPressure(path, objects, scrounge) : 0;
+    const nearby = nearbyEmptyScrounge(cell, objects, walls, height, scrounge);
     const hazards = valid ? routeHazardCount(path, objects, start, cell, walls, height, weirdWalls) : 0;
-    const score = valid ? distance + turns + pressure * 0.35 + nearby * 0.35 + hazards * 1.25 : Number.POSITIVE_INFINITY;
-    const explanation = `distance ${distance}, turns ${turns}, route wall pressure ${pressure}, nearby empty scrounge ${nearby}, route hazards ${hazards}`;
+
+    if (!valid) {
+      scores.push({ cell, name: obj.name, distance, turns, routeWallPressure: pressure, nearbyEmptyScrounge: nearby, routeHazards: hazards, score: Number.POSITIVE_INFINITY, explanation: "unreachable" });
+      continue;
+    }
+
+    // Part 1: Forced-path hazard analysis (primary driver)
+    const canBypassAllHazards = canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => cellHazardKind(c, objects, startKey, key) !== null);
+    const mustCrossMonster = !canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => cellHazardKind(c, objects, startKey, key) === "MONSTER");
+    const mustCrossTrap = !canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => cellHazardKind(c, objects, startKey, key) === "TRAP");
+    const mustCrossTerrain = !canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => cellHazardKind(c, objects, startKey, key) === "TERRAIN");
+    const mustCrossCombat = !canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => {
+      const k = cellHazardKind(c, objects, startKey, key);
+      return k === "MONSTER" || k === "TRAP";
+    });
+
+    const { steps: minHazardSteps } = minHazardPathStats(start, cell, objects, walls, height, weirdWalls);
+    const bypassDetour = canBypassAllHazards ? Math.max(0, minHazardSteps - distance) : 0;
+
+    let forcedScore = 0;
+    let forcedLabel = "unguarded";
+    if (mustCrossMonster && mustCrossTrap) {
+      forcedScore = 8.5 + (mustCrossTerrain ? 1.5 : 0);
+      forcedLabel = mustCrossTerrain ? "forced monster+trap+terrain" : "forced monster+trap";
+    } else if (mustCrossMonster || mustCrossTrap) {
+      forcedScore = 4.5 + (mustCrossTerrain ? 1.5 : 0);
+      const which = mustCrossMonster ? "monster" : "trap";
+      forcedLabel = mustCrossTerrain ? `forced ${which}+terrain` : `forced ${which}`;
+    } else if (mustCrossCombat) {
+      forcedScore = 3.5 + (mustCrossTerrain ? 1.5 : 0);
+      forcedLabel = mustCrossTerrain ? "forced hazard choice+terrain" : "forced monster-or-trap";
+    } else if (mustCrossTerrain) {
+      forcedScore = 2.0;
+      forcedLabel = "forced terrain";
+    } else if (!canBypassAllHazards) {
+      forcedScore = 1.8;
+      forcedLabel = "forced hazard-or-terrain";
+    } else if (bypassDetour > 0) {
+      forcedScore = Math.min(bypassDetour, 6) * 0.45;
+      forcedLabel = `bypassable (detour +${bypassDetour})`;
+    }
+
+    // Part 2: Hazard clustering & guard pressure
+    const dominators = findMandatoryBottleneckCells(start, cell, path, walls, height, weirdWalls);
+    const directGuards = new Map<string, "MONSTER" | "TRAP">();
+    const approachGuards = new Map<string, "MONSTER" | "TRAP">();
+
+    for (const n of orthogonalNeighbors(cell, height)) {
+      if (wallExistsBetween(cell, n, walls)) continue;
+      const k = cellHazardKind(n, objects, startKey, key);
+      if (k === "MONSTER" || k === "TRAP") directGuards.set(cellKey(n), k);
+    }
+    for (const dom of dominators) {
+      const domKind = cellHazardKind(dom, objects, startKey, key);
+      if ((domKind === "MONSTER" || domKind === "TRAP") && !directGuards.has(cellKey(dom))) {
+        approachGuards.set(cellKey(dom), domKind);
+      }
+      for (const n of orthogonalNeighbors(dom, height)) {
+        if (wallExistsBetween(dom, n, walls)) continue;
+        const nk = cellKey(n);
+        if (directGuards.has(nk)) continue;
+        const k = cellHazardKind(n, objects, startKey, key);
+        if (k === "MONSTER" || k === "TRAP") approachGuards.set(nk, k);
+      }
+    }
+
+    const allGuardKeys = new Map<string, "MONSTER" | "TRAP">([...directGuards, ...approachGuards]);
+    let hasMixedCluster = false;
+    for (const [gk, gKind] of allGuardKeys) {
+      if (gKind !== "MONSTER") continue;
+      const gc = parseKey(gk);
+      for (const n of orthogonalNeighbors(gc, height)) {
+        if (wallExistsBetween(gc, n, walls)) continue;
+        if (allGuardKeys.get(cellKey(n)) === "TRAP") {
+          hasMixedCluster = true;
+          break;
+        }
+      }
+      if (hasMixedCluster) break;
+    }
+
+    const directGuardScore = Math.min(directGuards.size, 3) * 1.0;
+    const approachGuardScore = Math.min(approachGuards.size, 3) * 0.6;
+    const mixedClusterScore = hasMixedCluster ? 2.5 : 0;
+    const blinkScore = blinkGuardedGoalKeys.has(key) ? 1.5 : 0;
+    const guardScore = directGuardScore + approachGuardScore + mixedClusterScore + blinkScore;
+
+    // Part 3: Alcove constriction & Weird-Wall gatekeeping + wall-aware nearby scrounge
+    const blockedSides = countBlockedSides(cell, walls, height);
+    const alcoveScore = blockedSides >= 3 ? 2.0 : blockedSides === 2 ? 0.75 : 0;
+    const alcoveLabel = blockedSides >= 3 ? "alcove" : blockedSides === 2 ? "corner" : "open";
+    const { bonus: weirdWallScore, types: gatedWeirdWalls } = weirdWallGatekeeping(start, key, walls, height, weirdWalls);
+    const nearbyTieBreaker = Math.min(nearby, 6) * 0.15;
+
+    // Part 4: Tightly capped distance tie-breaker (max +1.5)
+    const distanceScore = Math.min(distance, 6) * 0.25;
+
+    const score = Number((forcedScore + guardScore + alcoveScore + weirdWallScore + nearbyTieBreaker + distanceScore).toFixed(2));
+
+    const parts: string[] = [`${forcedLabel} (+${forcedScore.toFixed(1)})`];
+    if (guardScore > 0) {
+      const gDetails: string[] = [];
+      if (directGuards.size > 0) gDetails.push(`${directGuards.size} direct`);
+      if (approachGuards.size > 0) gDetails.push(`${approachGuards.size} bottleneck`);
+      if (hasMixedCluster) gDetails.push("mixed cluster");
+      if (blinkScore > 0) gDetails.push("blink guard");
+      parts.push(`guards: ${gDetails.join(", ")} (+${guardScore.toFixed(1)})`);
+    }
+    const gateLabel = gatedWeirdWalls.length > 0 ? ` + ${gatedWeirdWalls.map(t => t.toLowerCase()).join("/")}` : "";
+    parts.push(`${alcoveLabel}${gateLabel} (+${(alcoveScore + weirdWallScore).toFixed(1)})`);
+    parts.push(`dist ${distance} (+${distanceScore.toFixed(1)})`);
+    if (nearbyTieBreaker > 0) parts.push(`scrounge ${nearby} (+${nearbyTieBreaker.toFixed(1)})`);
+
+    const explanation = parts.join(" · ");
     scores.push({ cell, name: obj.name, distance, turns, routeWallPressure: pressure, nearbyEmptyScrounge: nearby, routeHazards: hazards, score, explanation });
   }
   return scores.sort((a, b) => a.name.localeCompare(b.name));
 }
+
 function chestScoreStats(scores: ChestDifficultyScore[]) {
   const finiteScores = scores.map(s => s.score).filter(Number.isFinite);
   if (finiteScores.length === 0 || finiteScores.length !== scores.length) return { average: Infinity, easiest: Infinity, hardest: Infinity, spread: Infinity };
@@ -1241,29 +1510,55 @@ function chestScoreStats(scores: ChestDifficultyScore[]) {
   return { average, easiest, hardest, spread: hardest - easiest };
 }
 const CHEST_DIFFICULTY_RANK: Record<ChestDifficulty, number> = { RANDOM: 0, EASY: 1, MEDIUM: 2, HARD: 3, BRUTAL: 4 };
-const CHEST_SCORE_RANGES: Record<Exclude<ChestDifficulty, "RANDOM">, { min: number; max: number }> = {
-  EASY: { min: 0, max: 6 }, MEDIUM: { min: 7, max: 11 }, HARD: { min: 12, max: 16 }, BRUTAL: { min: 17, max: Infinity },
+export const CHEST_SCORE_RANGES: Record<Exclude<ChestDifficulty, "RANDOM">, { min: number; max: number }> = {
+  EASY: { min: 0, max: 4.5 },
+  MEDIUM: { min: 4.5, max: 7.5 },
+  HARD: { min: 7.5, max: 11.0 },
+  BRUTAL: { min: 11.0, max: Infinity },
+};
+const CHEST_EASIEST_FLOORS: Record<Exclude<ChestDifficulty, "RANDOM">, number> = {
+  EASY: 0,
+  MEDIUM: 2.0,
+  HARD: 4.5,
+  BRUTAL: 7.0,
 };
 const CHEST_SPREAD_LIMITS: Record<Exclude<ChestDifficulty, "RANDOM">, Record<ChestSpread, number>> = {
-  EASY: { BALANCED: 3, SWINGY: 6 }, MEDIUM: { BALANCED: 4, SWINGY: 8 }, HARD: { BALANCED: 4, SWINGY: 10 }, BRUTAL: { BALANCED: 5, SWINGY: 12 },
+  EASY: { BALANCED: 3.0, SWINGY: 6.0 },
+  MEDIUM: { BALANCED: 3.5, SWINGY: 8.5 },
+  HARD: { BALANCED: 4.0, SWINGY: 10.0 },
+  BRUTAL: { BALANCED: 4.5, SWINGY: 12.0 },
 };
-function scoreRangeCenter(difficulty: Exclude<ChestDifficulty, "RANDOM">): number { const r = CHEST_SCORE_RANGES[difficulty]; return Number.isFinite(r.max) ? (r.min + r.max) / 2 : r.min + 3; }
+
+export function chestScoreTier(score: number): Exclude<ChestDifficulty, "RANDOM"> {
+  if (score >= CHEST_SCORE_RANGES.BRUTAL.min) return "BRUTAL";
+  if (score >= CHEST_SCORE_RANGES.HARD.min) return "HARD";
+  if (score >= CHEST_SCORE_RANGES.MEDIUM.min) return "MEDIUM";
+  return "EASY";
+}
+
+function scoreRangeCenter(difficulty: Exclude<ChestDifficulty, "RANDOM">): number {
+  const r = CHEST_SCORE_RANGES[difficulty];
+  return Number.isFinite(r.max) ? (r.min + r.max) / 2 : r.min + 2.5;
+}
 function chestScoresMatchDifficulty(scores: ChestDifficultyScore[], difficulty: Exclude<ChestDifficulty, "RANDOM">, spreadMode: ChestSpread): boolean {
   const { average, easiest, spread } = chestScoreStats(scores);
   if (!Number.isFinite(average)) return false;
   const range = CHEST_SCORE_RANGES[difficulty];
   if (spread > CHEST_SPREAD_LIMITS[difficulty][spreadMode]) return false;
-  if (average < range.min || average > range.max) return false;
-  if (difficulty === "BRUTAL") return easiest >= 14;
-  if (difficulty === "HARD") return easiest >= 9;
-  if (difficulty === "MEDIUM") return easiest >= 4;
-  return true;
+  if (average < range.min || average >= range.max) return false;
+  return easiest >= CHEST_EASIEST_FLOORS[difficulty];
 }
 function achievedChestDifficulty(scores: ChestDifficultyScore[], spreadMode: ChestSpread): Exclude<ChestDifficulty, "RANDOM"> {
   if (chestScoresMatchDifficulty(scores, "BRUTAL", spreadMode)) return "BRUTAL";
   if (chestScoresMatchDifficulty(scores, "HARD", spreadMode)) return "HARD";
   if (chestScoresMatchDifficulty(scores, "MEDIUM", spreadMode)) return "MEDIUM";
-  return "EASY";
+  if (chestScoresMatchDifficulty(scores, "EASY", spreadMode)) return "EASY";
+  const { average, easiest } = chestScoreStats(scores);
+  if (!Number.isFinite(average)) return "EASY";
+  if (average >= CHEST_SCORE_RANGES.BRUTAL.min && easiest >= CHEST_EASIEST_FLOORS.BRUTAL) return "BRUTAL";
+  if (average >= CHEST_SCORE_RANGES.HARD.min && easiest >= CHEST_EASIEST_FLOORS.HARD) return "HARD";
+  if (average >= CHEST_SCORE_RANGES.MEDIUM.min && easiest >= CHEST_EASIEST_FLOORS.MEDIUM) return "MEDIUM";
+  return chestScoreTier(average);
 }
 function candidateChestFitScore(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread): number {
   const { average, easiest, spread } = chestScoreStats(scores);
@@ -1272,11 +1567,12 @@ function candidateChestFitScore(scores: ChestDifficultyScore[], requested: Chest
   const target = scoreRangeCenter(requested);
   const spreadLimit = CHEST_SPREAD_LIMITS[requested][spreadMode];
   const closenessPenalty = Math.abs(average - target) * 4;
-  const spreadPenalty = Math.max(0, spread - spreadLimit) * 5 + spread * (spreadMode === "BALANCED" ? 0.8 : 0.25);
+  const spreadPenalty = Math.max(0, spread - spreadLimit) * 5 + (spreadMode === "BALANCED" ? spread * 0.8 : -Math.min(spread, spreadLimit) * 0.35);
   const achievedRank = CHEST_DIFFICULTY_RANK[achievedChestDifficulty(scores, spreadMode)];
   const requestedRank = CHEST_DIFFICULTY_RANK[requested];
   const rankPenalty = Math.abs(achievedRank - requestedRank) * 15;
-  return 150 - closenessPenalty - spreadPenalty - rankPenalty + easiest * 0.25;
+  const exactBonus = chestScoresMatchDifficulty(scores, requested, spreadMode) ? 20 : 0;
+  return 150 + exactBonus - closenessPenalty - spreadPenalty - rankPenalty + easiest * 0.25;
 }
 function chestDifficultySummary(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread): ChestDifficultySummary {
   const { average, easiest, hardest, spread } = chestScoreStats(scores);
