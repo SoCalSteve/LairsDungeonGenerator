@@ -537,7 +537,7 @@ function placeWalls(rng: ReturnType<typeof createRng>, objects: Map<string, MapO
     if (pairs.length > 0) pairs[rng.nextInt(pairs.length)].forEach(w => required.add(w));
   }
 
-  if (required.size > wallCount) return new Set(required);
+  if (required.size > wallCount) throw new Error(`Required walls (${required.size}) exceed target wall count (${wallCount}).`);
   const remaining = [...allWalls].filter(w => !required.has(w));
   rng.shuffle(remaining);
   const walls = new Set(required);
@@ -815,12 +815,186 @@ function findSecretDoorPlacement(
   return { edge: placement.edge, required: placement.required };
 }
 
+export interface GateKeyPlacementMetrics {
+  keyCell: Cell;
+  gateEdge: string;
+  gateOutside: Cell;
+  distStartToKey: number;
+  distKeyToGate: number;
+  distStartToGate: number;
+  detour: number;
+  forcedHazardScore: number;
+  adjacentGuardScore: number;
+  alcoveScore: number;
+  distanceScore: number;
+  detourScore: number;
+  score: number;
+}
+
+const GATE_KEY_TARGET_SCORES: Record<Exclude<ChestDifficulty, "RANDOM">, { min: number; max: number; center: number }> = {
+  EASY: { min: 0, max: 3.0, center: 1.5 },
+  MEDIUM: { min: 3.0, max: 6.5, center: 4.75 },
+  HARD: { min: 6.5, max: 10.5, center: 8.5 },
+  BRUTAL: { min: 10.5, max: Number.POSITIVE_INFINITY, center: 13.0 },
+};
+
+export function scoreGateKeyPlacement(
+  keyCell: Cell,
+  start: Cell,
+  gateEdge: string,
+  gateOutside: Cell,
+  objects: Map<string, MapObject>,
+  walls: Set<string>,
+  height: number,
+  weirdWalls?: Map<string, WeirdWallType>,
+): GateKeyPlacementMetrics {
+  const closedWalls = new Set(walls);
+  closedWalls.add(gateEdge);
+
+  const distStartToKey = wallAwareDistance(start, keyCell, closedWalls, height, weirdWalls).distance;
+  const distKeyToGate = wallAwareDistance(keyCell, gateOutside, closedWalls, height, weirdWalls).distance;
+  const distStartToGate = wallAwareDistance(start, gateOutside, closedWalls, height, weirdWalls).distance;
+  const detour = Number.isFinite(distStartToKey) && Number.isFinite(distKeyToGate) && Number.isFinite(distStartToGate)
+    ? Math.max(0, distStartToKey + distKeyToGate - distStartToGate)
+    : 0;
+
+  const startKey = cellKey(start);
+  const keyCellKey = cellKey(keyCell);
+
+  const canBypassAll = canReachAvoiding(start, keyCell, closedWalls, height, weirdWalls, c => cellHazardKind(c, objects, startKey, keyCellKey) !== null);
+  const mustCrossMonster = !canReachAvoiding(start, keyCell, closedWalls, height, weirdWalls, c => cellHazardKind(c, objects, startKey, keyCellKey) === "MONSTER");
+  const mustCrossTrap = !canReachAvoiding(start, keyCell, closedWalls, height, weirdWalls, c => cellHazardKind(c, objects, startKey, keyCellKey) === "TRAP");
+  const mustCrossTerrain = !canReachAvoiding(start, keyCell, closedWalls, height, weirdWalls, c => cellHazardKind(c, objects, startKey, keyCellKey) === "TERRAIN");
+  const mustCrossCombat = !canReachAvoiding(start, keyCell, closedWalls, height, weirdWalls, c => {
+    const kind = cellHazardKind(c, objects, startKey, keyCellKey);
+    return kind === "MONSTER" || kind === "TRAP";
+  });
+
+  let forcedHazardScore = 0;
+  if (mustCrossMonster && mustCrossTrap) forcedHazardScore = 5.5 + (mustCrossTerrain ? 1.0 : 0);
+  else if (mustCrossMonster || mustCrossTrap) forcedHazardScore = 3.0 + (mustCrossTerrain ? 1.0 : 0);
+  else if (mustCrossCombat) forcedHazardScore = 2.2 + (mustCrossTerrain ? 0.8 : 0);
+  else if (mustCrossTerrain) forcedHazardScore = 1.5;
+  else if (!canBypassAll) forcedHazardScore = 1.0;
+
+  let adjMonsters = 0;
+  let adjTraps = 0;
+  for (const n of orthogonalNeighbors(keyCell, height)) {
+    if (wallExistsBetween(keyCell, n, closedWalls, weirdWalls)) continue;
+    const kind = cellHazardKind(n, objects, startKey, keyCellKey);
+    if (kind === "MONSTER") adjMonsters++;
+    else if (kind === "TRAP") adjTraps++;
+  }
+  const adjacentGuardScore = Math.min(2.5, (adjMonsters + adjTraps) * 1.25) + (adjMonsters > 0 && adjTraps > 0 ? 1.5 : 0);
+
+  const blockedSides = blockedSidesForDeadEnd(keyCell, closedWalls, height, weirdWalls);
+  const alcoveScore = blockedSides >= 3 ? 2.0 : blockedSides === 2 ? 0.5 : 0;
+
+  const distanceScore = Number.isFinite(distStartToKey) ? Math.min(distStartToKey, 8) * 0.45 : 0;
+  const detourScore = Math.min(detour, 10) * 0.55;
+  const score = Number((forcedHazardScore + adjacentGuardScore + alcoveScore + distanceScore + detourScore).toFixed(2));
+
+  return {
+    keyCell,
+    gateEdge,
+    gateOutside,
+    distStartToKey,
+    distKeyToGate,
+    distStartToGate,
+    detour,
+    forcedHazardScore,
+    adjacentGuardScore,
+    alcoveScore,
+    distanceScore,
+    detourScore,
+    score,
+  };
+}
+
+export function evaluateMapGateKey(
+  objects: Map<string, MapObject>,
+  walls: Set<string>,
+  height: number,
+  weirdWalls: Map<string, WeirdWallType>,
+): GateKeyPlacementMetrics | null {
+  let gateEdge: string | null = null;
+  for (const [edge, type] of weirdWalls) {
+    if (type === "GATE") { gateEdge = edge; break; }
+  }
+  if (!gateEdge) return null;
+  const keyCell = getCellsBySpecificType(objects, "KEY")[0];
+  if (!keyCell) return null;
+  const start = getStartCell(objects);
+  const [a, b] = wallEndpoints(gateEdge);
+  const startSide = componentFromWithClosedEdges(start, walls, height, new Set([gateEdge]));
+  const aIn = startSide.has(cellKey(a));
+  const bIn = startSide.has(cellKey(b));
+  if (aIn === bIn) return null;
+  const gateOutside = aIn ? a : b;
+  return scoreGateKeyPlacement(keyCell, start, gateEdge, gateOutside, objects, walls, height, weirdWalls);
+}
+
+function gateKeyFitScore(
+  objects: Map<string, MapObject>,
+  walls: Set<string>,
+  height: number,
+  weirdWalls: Map<string, WeirdWallType>,
+  requested: ChestDifficulty,
+): number {
+  if (requested === "RANDOM") return 0;
+  const metrics = evaluateMapGateKey(objects, walls, height, weirdWalls);
+  if (!metrics) return 0;
+  const target = GATE_KEY_TARGET_SCORES[requested];
+  const inRange = metrics.score >= target.min && metrics.score < target.max;
+  if (requested === "EASY") {
+    const detourPenalty = metrics.detour * 1.25;
+    const hazardPenalty = metrics.forcedHazardScore * 1.5;
+    return (inRange ? 6 : 0) - Math.abs(metrics.score - target.center) * 1.5 - detourPenalty - hazardPenalty;
+  }
+  if (requested === "BRUTAL") {
+    const bonus = Math.min(metrics.score, 16) * 0.9 + (metrics.forcedHazardScore > 0 ? 3 : 0) + (metrics.alcoveScore >= 2 ? 2 : 0) + Math.min(metrics.detour, 6) * 0.5;
+    return (inRange ? 6 : 0) + bonus;
+  }
+  return (inRange ? 5 : 0) - Math.abs(metrics.score - target.center) * 1.5;
+}
+
+function pickGateKeyCandidate(
+  rng: ReturnType<typeof createRng>,
+  candidates: GateKeyPlacementMetrics[],
+  chestDifficulty: ChestDifficulty,
+): GateKeyPlacementMetrics | null {
+  if (candidates.length === 0) return null;
+  if (chestDifficulty === "RANDOM") return candidates[rng.nextInt(candidates.length)];
+
+  const target = GATE_KEY_TARGET_SCORES[chestDifficulty];
+  const ranked = [...candidates].sort((a, b) => {
+    if (chestDifficulty === "EASY") {
+      const aPenalty = a.score + a.detour * 0.6 + a.forcedHazardScore * 1.2;
+      const bPenalty = b.score + b.detour * 0.6 + b.forcedHazardScore * 1.2;
+      return aPenalty - bPenalty;
+    }
+    if (chestDifficulty === "BRUTAL") {
+      const aVal = a.score + (a.forcedHazardScore > 0 ? 2.5 : 0) + (a.alcoveScore >= 2 ? 1.5 : 0);
+      const bVal = b.score + (b.forcedHazardScore > 0 ? 2.5 : 0) + (b.alcoveScore >= 2 ? 1.5 : 0);
+      return bVal - aVal;
+    }
+    const aInRange = a.score >= target.min && a.score < target.max ? 0 : 1;
+    const bInRange = b.score >= target.min && b.score < target.max ? 0 : 1;
+    if (aInRange !== bInRange) return aInRange - bInRange;
+    return Math.abs(a.score - target.center) - Math.abs(b.score - target.center);
+  });
+
+  const poolSize = Math.min(ranked.length, chestDifficulty === "EASY" || chestDifficulty === "BRUTAL" ? 2 : 3);
+  return ranked[rng.nextInt(poolSize)];
+}
+
 function placeWeirdWalls(
   rng: ReturnType<typeof createRng>,
   selection: WeirdWallSelection,
   objects: Map<string, MapObject>,
   regularWalls: Set<string>,
   height: number,
+  chestDifficulty: ChestDifficulty = "MEDIUM",
 ): Map<string, WeirdWallType> {
   const weird = new Map<string, WeirdWallType>();
   if (selection === "NONE") return weird;
@@ -859,19 +1033,141 @@ function placeWeirdWalls(
     if (!placement) throw new Error("Could not place a meaningful Gate & Key with a GOAL behind the Gate.");
 
     replaceSetContents(regularWalls, placement.walls);
+    const tempWeird = new Map(weird);
+    tempWeird.set(placement.edge, "GATE");
+    if (!isBoardFullyConnected(regularWalls, height, tempWeird)) {
+      throw new Error("Board disconnected after Gate placement.");
+    }
     const closed = new Set<string>([placement.edge]);
+    const wallsWithGateClosed = new Set(regularWalls);
+    wallsWithGateClosed.add(placement.edge);
     const startSide = componentFromWithClosedEdges(start, regularWalls, height, closed);
+    const allowAdjacentGoals = chestDifficulty === "EASY";
+    const existingGoalKeys = new Set(getGoalCells(objects).map(cellKey));
     const free = [...startSide]
       .map(parseKey)
-      .filter(c => !objects.has(cellKey(c)) && cellKey(c) !== cellKey(placement.outside));
+      .filter(c => {
+        const ck = cellKey(c);
+        if (objects.has(ck) || ck === cellKey(placement.outside)) return false;
+        if (!allowAdjacentGoals && [...orthogonalNeighbors(c, height)].some(n => existingGoalKeys.has(cellKey(n)))) return false;
+        return true;
+      });
+    if (free.length === 0) throw new Error("No free cells on START side of Gate.");
+
+    // Single-source BFS maps (O(V) total instead of O(V^2) per attempt)
+    const bfsDistances = (origin: Cell): Map<string, number> => {
+      const dist = new Map<string, number>([[cellKey(origin), 0]]);
+      const q: Cell[] = [origin];
+      while (q.length) {
+        const cur = q.shift()!;
+        const d = dist.get(cellKey(cur))!;
+        for (const n of orthogonalNeighbors(cur, height)) {
+          if (wallExistsBetween(cur, n, wallsWithGateClosed, weird)) continue;
+          const nk = cellKey(n);
+          if (!dist.has(nk)) { dist.set(nk, d + 1); q.push(n); }
+        }
+      }
+      return dist;
+    };
+    const startKey = cellKey(start);
+    const bfsReachAvoiding = (isBlocked: (c: Cell) => boolean): Set<string> => {
+      const seen = new Set<string>([startKey]);
+      const q: Cell[] = [start];
+      while (q.length) {
+        const cur = q.shift()!;
+        for (const n of orthogonalNeighbors(cur, height)) {
+          if (wallExistsBetween(cur, n, wallsWithGateClosed, weird)) continue;
+          const nk = cellKey(n);
+          if (seen.has(nk)) continue;
+          seen.add(nk);
+          if (!isBlocked(n)) q.push(n);
+        }
+      }
+      return seen;
+    };
+
+    const distFromStart = bfsDistances(start);
+    const distFromGate = bfsDistances(placement.outside);
+    const distStartToGate = distFromStart.get(cellKey(placement.outside)) ?? Number.POSITIVE_INFINITY;
+    const reachNoHazard = bfsReachAvoiding(c => cellHazardKind(c, objects, startKey, "") !== null);
+    const reachNoMonster = bfsReachAvoiding(c => cellHazardKind(c, objects, startKey, "") === "MONSTER");
+    const reachNoTrap = bfsReachAvoiding(c => cellHazardKind(c, objects, startKey, "") === "TRAP");
+    const reachNoTerrain = bfsReachAvoiding(c => cellHazardKind(c, objects, startKey, "") === "TERRAIN");
+    const reachNoCombat = bfsReachAvoiding(c => {
+      const k = cellHazardKind(c, objects, startKey, "");
+      return k === "MONSTER" || k === "TRAP";
+    });
+
     rng.shuffle(free);
-    const keyCell = free.find(c =>
-      Number.isFinite(wallAwareDistance(start, c, regularWalls, height, new Map()).distance) &&
-      Number.isFinite(wallAwareDistance(c, placement.outside, regularWalls, height, new Map()).distance)
-    );
-    if (!keyCell) throw new Error("Could not place the Key on the START side of the Gate.");
+    const scoredCandidates: GateKeyPlacementMetrics[] = [];
+    for (const c of free) {
+      const ck = cellKey(c);
+      const distStartToKey = distFromStart.get(ck) ?? Number.POSITIVE_INFINITY;
+      const distKeyToGate = distFromGate.get(ck) ?? Number.POSITIVE_INFINITY;
+      if (!Number.isFinite(distStartToKey) || !Number.isFinite(distKeyToGate)) continue;
+      const detour = Number.isFinite(distStartToGate) ? Math.max(0, distStartToKey + distKeyToGate - distStartToGate) : 0;
+
+      const canBypassAll = reachNoHazard.has(ck);
+      const mustCrossMonster = !reachNoMonster.has(ck);
+      const mustCrossTrap = !reachNoTrap.has(ck);
+      const mustCrossTerrain = !reachNoTerrain.has(ck);
+      const mustCrossCombat = !reachNoCombat.has(ck);
+
+      let forcedHazardScore = 0;
+      if (mustCrossMonster && mustCrossTrap) forcedHazardScore = 5.5 + (mustCrossTerrain ? 1.0 : 0);
+      else if (mustCrossMonster || mustCrossTrap) forcedHazardScore = 3.0 + (mustCrossTerrain ? 1.0 : 0);
+      else if (mustCrossCombat) forcedHazardScore = 2.2 + (mustCrossTerrain ? 0.8 : 0);
+      else if (mustCrossTerrain) forcedHazardScore = 1.5;
+      else if (!canBypassAll) forcedHazardScore = 1.0;
+
+      let adjMonsters = 0;
+      let adjTraps = 0;
+      for (const n of orthogonalNeighbors(c, height)) {
+        if (wallExistsBetween(c, n, wallsWithGateClosed, weird)) continue;
+        const kind = cellHazardKind(n, objects, startKey, ck);
+        if (kind === "MONSTER") adjMonsters++;
+        else if (kind === "TRAP") adjTraps++;
+      }
+      const adjacentGuardScore = Math.min(2.5, (adjMonsters + adjTraps) * 1.25) + (adjMonsters > 0 && adjTraps > 0 ? 1.5 : 0);
+      const blockedSides = blockedSidesForDeadEnd(c, wallsWithGateClosed, height, weird);
+      const alcoveScore = blockedSides >= 3 ? 2.0 : blockedSides === 2 ? 0.5 : 0;
+      const distanceScore = Math.min(distStartToKey, 8) * 0.45;
+      const detourScore = Math.min(detour, 10) * 0.55;
+      const score = Number((forcedHazardScore + adjacentGuardScore + alcoveScore + distanceScore + detourScore).toFixed(2));
+
+      scoredCandidates.push({
+        keyCell: c,
+        gateEdge: placement.edge,
+        gateOutside: placement.outside,
+        distStartToKey,
+        distKeyToGate,
+        distStartToGate,
+        detour,
+        forcedHazardScore,
+        adjacentGuardScore,
+        alcoveScore,
+        distanceScore,
+        detourScore,
+        score,
+      });
+    }
+
+    // Pick best matching candidate that has a Peril-Rule-valid START -> KEY path with GATE closed
+    let chosen: GateKeyPlacementMetrics | null = null;
+    const remaining = [...scoredCandidates];
+    while (remaining.length > 0) {
+      const pick = pickGateKeyCandidate(rng, remaining, chestDifficulty);
+      if (!pick) break;
+      if (isValidGoalPath(start, pick.keyCell, objects, wallsWithGateClosed, height, weird).valid) {
+        chosen = pick;
+        break;
+      }
+      const idx = remaining.indexOf(pick);
+      if (idx >= 0) remaining.splice(idx, 1);
+    }
+    if (!chosen) throw new Error("Could not place the Key on the START side of the Gate with a valid Peril-Rule path.");
     weird.set(placement.edge, "GATE");
-    objects.set(cellKey(keyCell), { category: "GOAL", subtype: "KEY", specificType: "KEY", name: "Key" });
+    objects.set(cellKey(chosen.keyCell), { category: "GOAL", subtype: "KEY", specificType: "KEY", name: "Key" });
   }
   return weird;
 }
@@ -921,8 +1217,11 @@ function weirdWallsAreMeaningful(objects: Map<string, MapObject>, walls: Set<str
       const blockedSide = aIn ? b : a;
       const blockedRegion = componentFromWithClosedEdges(blockedSide, walls, height, closed);
       if (!hasGoal(objects, blockedRegion)) return false;
-      if (!Number.isFinite(wallAwareDistance(start, keyCell, walls, height, new Map()).distance)) return false;
-      if (!Number.isFinite(wallAwareDistance(keyCell, gateStartCell, walls, height, new Map()).distance)) return false;
+      const wallsWithGateClosed = new Set(walls);
+      wallsWithGateClosed.add(edge);
+      if (!Number.isFinite(wallAwareDistance(start, keyCell, wallsWithGateClosed, height, weirdWalls).distance)) return false;
+      if (!Number.isFinite(wallAwareDistance(keyCell, gateStartCell, wallsWithGateClosed, height, weirdWalls).distance)) return false;
+      if (!isValidGoalPath(start, keyCell, objects, wallsWithGateClosed, height, weirdWalls).valid) return false;
     }
   }
   return true;
@@ -1112,17 +1411,56 @@ function hazardCategoryForPathCell(cell: Cell, objects: Map<string, MapObject>, 
   return null;
 }
 function hazardSetKey(seen: Set<string>): string { return [...seen].sort().join(","); }
-function pathHazardCounts(path: Cell[], objects: Map<string, MapObject>, start: Cell, goal: Cell, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): Map<string, number> {
+export interface PathValidationSummary {
+  valid: boolean;
+  counts: Map<string, number>;
+  crossedHazards: { subtype: string; name: string }[];
+}
+
+export function evaluateGoalPath(
+  path: Cell[],
+  start: Cell,
+  goal: Cell,
+  objects: Map<string, MapObject>,
+  walls: Set<string>,
+  height = STD_HEIGHT,
+  weirdWalls?: Map<string, WeirdWallType>,
+): PathValidationSummary {
   const counts = new Map<string, number>();
-  const parentSeen = new Set<string>();
+  const crossedHazards: { subtype: string; name: string }[] = [];
+  if (path.length === 0) return { valid: false, counts, crossedHazards };
+
+  const startKey = cellKey(start);
+  const goalKey = cellKey(goal);
+  const seenTerrainRegions = new Set<string>();
+
   for (const cell of path) {
+    const ck = cellKey(cell);
+    if (ck === startKey || ck === goalKey) continue;
+    const obj = objects.get(ck);
+    if (!obj) continue;
+    if (obj.category === "HAZARD" || obj.subtype === "BOSS" || obj.specificType === "PEDE") {
+      crossedHazards.push({ subtype: obj.subtype, name: obj.name });
+    }
     const hz = hazardCategoryForPathCell(cell, objects, start, goal, walls, height, weirdWalls);
     if (!hz) continue;
-    const parent = hz.startsWith("TERRAIN:") ? "TERRAIN" : hz;
-    if (!parentSeen.has(hz)) counts.set(parent, (counts.get(parent) ?? 0) + 1);
-    parentSeen.add(hz);
+    if (hz.startsWith("TERRAIN:")) {
+      const region = hz.slice("TERRAIN:".length);
+      if (!seenTerrainRegions.has(region)) {
+        seenTerrainRegions.add(region);
+        counts.set("TERRAIN", (counts.get("TERRAIN") ?? 0) + 1);
+      }
+    } else {
+      counts.set(hz, (counts.get(hz) ?? 0) + 1);
+    }
   }
-  return counts;
+
+  const valid = [...counts.values()].every(n => n <= 1);
+  return { valid, counts, crossedHazards };
+}
+
+function pathHazardCounts(path: Cell[], objects: Map<string, MapObject>, start: Cell, goal: Cell, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): Map<string, number> {
+  return evaluateGoalPath(path, start, goal, objects, walls, height, weirdWalls).counts;
 }
 
 export function isValidGoalPath(start: Cell, goal: Cell, objects: Map<string, MapObject>, walls: Set<string>, height = STD_HEIGHT, weirdWalls?: Map<string, WeirdWallType>): { valid: boolean; path: Cell[]; counts: Map<string, number> } {
@@ -1166,9 +1504,22 @@ export function isValidGoalPath(start: Cell, goal: Cell, objects: Map<string, Ma
 function allGoalsHaveValidPaths(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): { ok: boolean; linePaths: Map<string, Cell[]> } {
   const start = getStartCell(objects);
   const linePaths = new Map<string, Cell[]>();
+  let wallsWithGateClosed: Set<string> | null = null;
+  if (weirdWalls) {
+    for (const [edge, type] of weirdWalls) {
+      if (type === "GATE") {
+        wallsWithGateClosed = new Set(walls);
+        wallsWithGateClosed.add(edge);
+        break;
+      }
+    }
+  }
   for (const goal of getGoalCells(objects)) {
-    const { valid, path } = isValidGoalPath(start, goal, objects, walls, height, weirdWalls);
-    linePaths.set(cellKey(goal), path);
+    const goalKey = cellKey(goal);
+    const goalObj = objects.get(goalKey);
+    const effectiveWalls = goalObj?.specificType === "KEY" && wallsWithGateClosed ? wallsWithGateClosed : walls;
+    const { valid, path } = isValidGoalPath(start, goal, objects, effectiveWalls, height, weirdWalls);
+    linePaths.set(goalKey, path);
     if (!valid) return { ok: false, linePaths };
   }
   return { ok: true, linePaths };
@@ -1677,23 +2028,28 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
   let bestFit = -Infinity;
   let validCandidates = 0;
   const desiredValidCandidates = chestDifficulty === "BRUTAL" ? 500 : chestDifficulty === "RANDOM" ? 1 : 400;
+  const effectiveMinWalls = exactWalls ?? minWalls;
+  const effectiveMaxWalls = exactWalls ?? maxWalls;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const { objects, resolvedBoss } = placeBaseObjects(rng, monsterTypes, trapTypes, height, profile.chestCount, challengeType, bossSelection, kickstarterEnabled);
       const wallCount = exactWalls ?? rng.randInt(minWalls, maxWalls);
       const regularWalls = placeWalls(rng, objects, wallCount, height);
-      const weirdWallMap = placeWeirdWalls(rng, weirdSelection, objects, regularWalls, height);
+      const weirdWallMap = placeWeirdWalls(rng, weirdSelection, objects, regularWalls, height, chestDifficulty);
       placeTerrain(rng, objects, regularWalls, weirdWallMap, height, terrainEnabled, terrainTypes, resolvedBoss);
 
-      const { valid, linePaths } = validateMap(objects, regularWalls, monsterTypes, trapTypes, minWalls, maxWalls, height, profile.chestCount, weirdWallMap, allowAdjacentGoals);
+      const { valid, linePaths } = validateMap(objects, regularWalls, monsterTypes, trapTypes, effectiveMinWalls, effectiveMaxWalls, height, profile.chestCount, weirdWallMap, allowAdjacentGoals);
       if (!valid) continue;
       const candidate = buildGeneratedMap(objects, regularWalls, weirdWallMap, linePaths, attempt, resolvedSeed, height, progressionLevel, chestDifficulty, chestSpread, kickstarterEnabled, challengeType, terrainEnabled, terrainTypes, weirdSelection, resolvedBoss, biggerDungeons);
       validCandidates++;
       if (chestDifficulty === "RANDOM") return candidate;
-      const fit = candidateChestFitScore(candidate.chestDifficultyScores, chestDifficulty, chestSpread);
+      const fit = candidateChestFitScore(candidate.chestDifficultyScores, chestDifficulty, chestSpread)
+        + (weirdSelection === "GATE_KEY" ? gateKeyFitScore(objects, regularWalls, height, weirdWallMap, chestDifficulty) : 0);
       if (fit > bestFit) { bestFit = fit; bestValid = candidate; }
-      if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, chestDifficulty, chestSpread) && validCandidates >= 75) return candidate;
+      if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, chestDifficulty, chestSpread) && validCandidates >= 75) {
+        return bestValid ?? candidate;
+      }
       if (validCandidates >= desiredValidCandidates) break;
     } catch {
       continue;
@@ -1778,6 +2134,8 @@ export function rerollPlacements(current: GeneratedMap, selection: RerollPlaceme
   const chestCount = current.biggerDungeons ? 4 : 3;
   let bestValid: GeneratedMap | null = null;
   let bestFit = -Infinity;
+  let validCandidates = 0;
+  const desiredValidCandidates = requestedChestDifficulty === "BRUTAL" ? 500 : requestedChestDifficulty === "RANDOM" ? 1 : 400;
 
   const lockedObjects = new Map<string, MapObject>();
   const movingObjects: MapObject[] = [];
@@ -1806,10 +2164,12 @@ export function rerollPlacements(current: GeneratedMap, selection: RerollPlaceme
     if (rerollPlacementSignature(objects, selection) === originalSignature) continue;
 
     const candidate = buildGeneratedMap(objects, current.walls, current.weirdWalls ?? new Map(), linePaths, attempt, seed, current.height, current.progressionLevel, requestedChestDifficulty, chestSpread, current.kickstarterEnabled, current.challengeType, current.terrainEnabled, current.terrainTypes, current.weirdWallsSelection, current.bossMonster, current.biggerDungeons);
-    if (requestedChestDifficulty === "RANDOM" || !selection.chests) return candidate;
+    validCandidates++;
+    if (requestedChestDifficulty === "RANDOM") return candidate;
     const fit = candidateChestFitScore(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread);
     if (fit > bestFit) { bestFit = fit; bestValid = candidate; }
     if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread)) return candidate;
+    if (validCandidates >= desiredValidCandidates) break;
   }
 
   if (bestValid) return bestValid;
