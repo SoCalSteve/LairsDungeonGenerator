@@ -235,7 +235,7 @@ export default function MapGrid({ map, isGenerating }: MapGridProps) {
                 {activePathCells.slice(0, -1).map((key, i) => {
                   const a = key.split(',').map(Number) as [number, number];
                   const b = activePathCells[i + 1].split(',').map(Number) as [number, number];
-                  return <motion.line key={`path-${i}-${key}`} x1={cx(a[0])} y1={cy(a[1])} x2={cx(b[0])} y2={cy(b[1])} stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeDasharray="6 4" className={validPath ? 'text-primary/70' : 'text-destructive/70'} initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.25, delay: i * 0.03 }} />;
+                  return <motion.line key={`path-${i}-${key}`} x1={cx(a[0])} y1={cy(a[1])} x2={cx(b[0])} y2={cy(b[1])} stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeDasharray="6 4" className={validPath ? 'text-primary/70' : 'text-destructive/70'} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25, delay: i * 0.03 }} />;
                 })}
               </motion.g>
             )}
