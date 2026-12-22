@@ -51,7 +51,7 @@ export interface MapObject {
 export type ChestDifficulty = "RANDOM" | "EASY" | "MEDIUM" | "HARD" | "BRUTAL";
 export type ChestSpread = "BALANCED" | "SWINGY";
 export type ChallengeSelection = "NONE" | "RANDOM" | ChallengeType;
-export type WeirdWallSelection = "NONE" | "SECRET" | "PORTCULLIS" | "GATE_KEY";
+export type WeirdWallSelection = "NONE" | "SECRET" | "PORTCULLIS" | "GATE_KEY" | "RANDOM";
 export type WeirdWallType = "SECRET" | "PORTCULLIS" | "GATE" | "VEIL";
 export type BossSelection = "NONE" | "RANDOM" | BossType;
 export type TerrainSelection = "RANDOM" | "Chasm" | "Flood" | "Lava" | "Mist" | TerrainType;
@@ -2002,7 +2002,7 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
     bossMonster = "NONE",
   } = options;
   const height = profile.height;
-  const weirdSelection = weirdWalls as WeirdWallSelection;
+  const requestedWeirdSelection = weirdWalls as WeirdWallSelection;
   const bossSelection = bossMonster as BossSelection;
   const allowAdjacentGoals = chestDifficulty === "EASY";
 
@@ -2017,13 +2017,19 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
   if (!isProgressionAtLeast(progressionLevel, "DEEPER")) {
     if (challengeType !== "NONE") throw new Error("Challenges require Deeper.");
     if (terrainEnabled) throw new Error("Terrain requires Deeper.");
-    if (weirdSelection !== "NONE") throw new Error("Weird Walls require Deeper.");
+    if (requestedWeirdSelection !== "NONE") throw new Error("Weird Walls require Deeper.");
     if (bossSelection !== "NONE") throw new Error("Boss Monsters require Deeper.");
   }
   if (bossSelection === "PEDE" && !kickstarterEnabled) throw new Error("Skelepede requires KSE.");
+  if (!["NONE", "SECRET", "PORTCULLIS", "GATE_KEY", "RANDOM"].includes(requestedWeirdSelection)) throw new Error("Unknown Weird Walls selection: " + requestedWeirdSelection + ".");
 
   const resolvedSeed = seed ?? Math.floor(Math.random() * 2 ** 32);
   const rng = createRng(resolvedSeed);
+  // "Random" picks one Weird Wall type once per map from the seed, so the same seed reproduces it.
+  const weirdChoices: WeirdWallSelection[] = ["SECRET", "PORTCULLIS", "GATE_KEY"];
+  const weirdSelection: WeirdWallSelection = requestedWeirdSelection === "RANDOM"
+    ? weirdChoices[rng.nextInt(weirdChoices.length)]
+    : requestedWeirdSelection;
   let bestValid: GeneratedMap | null = null;
   let bestFit = -Infinity;
   let validCandidates = 0;

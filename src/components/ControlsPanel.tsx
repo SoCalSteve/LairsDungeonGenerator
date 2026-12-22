@@ -1,4 +1,4 @@
-import { useState, FormEvent, useMemo } from 'react';
+import { useState, FormEvent, useMemo, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
@@ -36,6 +36,8 @@ interface ControlsPanelProps {
   onGenerate: (options: any) => void;
   isGenerating: boolean;
   currentSeed: number | null | undefined;
+  seedLocked: boolean;
+  onSeedLockedChange: (locked: boolean) => void;
 }
 
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -87,6 +89,7 @@ function resolveHazardSelections(
   biggerDungeons: boolean,
   currentMonsters: string[],
   currentTraps: string[],
+  discardFixedDefaults = false,
 ): { monsters: string[]; traps: string[]; exactWallsClamp: (value: number) => number; deeperUnlocked: boolean } {
   const profile = boardProfile(biggerDungeons);
   const isFixed = FIXED_COMPOSITIONS[progression] !== undefined;
@@ -97,16 +100,16 @@ function resolveHazardSelections(
   return {
     monsters: isFixed
       ? defaultMonsterSelection(progression, profile.monsterCount, kickstarterEnabled)
-      : normalizeHazardSelection(currentMonsters, unlocked.monsters, profile.monsterCount, uniqueHazardsRequired),
+      : normalizeHazardSelection(discardFixedDefaults ? [] : currentMonsters, unlocked.monsters, profile.monsterCount, uniqueHazardsRequired),
     traps: isFixed
       ? defaultTrapSelection(progression, profile.trapCount, kickstarterEnabled)
-      : normalizeHazardSelection(currentTraps, unlocked.traps, profile.trapCount, uniqueHazardsRequired),
+      : normalizeHazardSelection(discardFixedDefaults ? [] : currentTraps, unlocked.traps, profile.trapCount, uniqueHazardsRequired),
     exactWallsClamp: (value: number) => Math.min(Math.max(value, profile.minWalls), profile.maxWalls),
     deeperUnlocked,
   };
 }
 
-export default function ControlsPanel({ onGenerate, isGenerating }: ControlsPanelProps) {
+export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, seedLocked, onSeedLockedChange }: ControlsPanelProps) {
   const { toast } = useToast();
 
   const [seedInput, setSeedInput] = useState<string>('');
@@ -117,6 +120,9 @@ export default function ControlsPanel({ onGenerate, isGenerating }: ControlsPane
 
   const [monsters, setMonsters] = useState<string[]>(defaultMonsterSelection('BASE'));
   const [traps, setTraps] = useState<string[]>(defaultTrapSelection('BASE'));
+  // True while the hazard slots still hold a fixed (pre-Box 3) composition the user never edited.
+  // Carrying those defaults into a choosable stage would pin slot 0 to Hungry Blob / Greased Pit.
+  const hazardsFromFixedDefaults = useRef(true);
   const [randomWalls, setRandomWalls] = useState(true);
   const [exactWalls, setExactWalls] = useState(18);
 
@@ -141,7 +147,17 @@ export default function ControlsPanel({ onGenerate, isGenerating }: ControlsPane
     nextKickstarterEnabled: boolean,
     nextBiggerDungeons: boolean,
   ) => {
-    const resolved = resolveHazardSelections(nextProgression, nextKickstarterEnabled, nextBiggerDungeons, monsters, traps);
+    const nextIsFixed = FIXED_COMPOSITIONS[nextProgression] !== undefined;
+    const resolved = resolveHazardSelections(
+      nextProgression,
+      nextKickstarterEnabled,
+      nextBiggerDungeons,
+      monsters,
+      traps,
+      !nextIsFixed && hazardsFromFixedDefaults.current,
+    );
+    // Once carried into a choosable stage, the slots are randomized; later changes keep the user's picks.
+    hazardsFromFixedDefaults.current = nextIsFixed;
     setMonsters((prev) => arraysEqual(prev, resolved.monsters) ? prev : resolved.monsters);
     setTraps((prev) => arraysEqual(prev, resolved.traps) ? prev : resolved.traps);
     setExactWalls((prev) => {
@@ -195,8 +211,10 @@ export default function ControlsPanel({ onGenerate, isGenerating }: ControlsPane
       }
     }
 
+    const typedSeed = seedInput.trim() ? parseInt(seedInput.trim()) : null;
     onGenerate({
-      seed: seedInput.trim() ? parseInt(seedInput.trim()) : null,
+      // Locked: reuse the typed seed, otherwise the seed of the map currently shown.
+      seed: seedLocked ? (typedSeed ?? currentSeed ?? null) : typedSeed,
       monsterTypes: monsters,
       trapTypes: traps,
       randomWalls,
@@ -236,7 +254,7 @@ export default function ControlsPanel({ onGenerate, isGenerating }: ControlsPane
             <p className="text-[10px] text-muted-foreground/60">Monsters</p>
             <div className="grid grid-cols-2 gap-2">
               {monsters.map((value, i) => (
-                <Select key={`monster-${i}`} value={value} onValueChange={(val) => setMonsters(prev => normalizeHazardSelection(prev.map((p, idx) => idx === i ? val : p), availableMonsters, profile.monsterCount, uniqueHazardsRequired))}>
+                <Select key={`monster-${i}`} value={value} onValueChange={(val) => { hazardsFromFixedDefaults.current = false; setMonsters(prev => normalizeHazardSelection(prev.map((p, idx) => idx === i ? val : p), availableMonsters, profile.monsterCount, uniqueHazardsRequired)); }}>
                   <SelectTrigger className="text-xs h-9"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {optionListForDropdown(availableMonsters, monsters, i, uniqueHazardsRequired).map(m => <SelectItem key={m} value={m} className="text-xs">{MONSTER_DISPLAY_NAMES[m as MonsterType]}</SelectItem>)}
@@ -250,7 +268,7 @@ export default function ControlsPanel({ onGenerate, isGenerating }: ControlsPane
             <p className="text-[10px] text-muted-foreground/60">Traps</p>
             <div className="grid grid-cols-2 gap-2">
               {traps.map((value, i) => (
-                <Select key={`trap-${i}`} value={value} onValueChange={(val) => setTraps(prev => normalizeHazardSelection(prev.map((p, idx) => idx === i ? val : p), availableTraps, profile.trapCount, uniqueHazardsRequired))}>
+                <Select key={`trap-${i}`} value={value} onValueChange={(val) => { hazardsFromFixedDefaults.current = false; setTraps(prev => normalizeHazardSelection(prev.map((p, idx) => idx === i ? val : p), availableTraps, profile.trapCount, uniqueHazardsRequired)); }}>
                   <SelectTrigger className="text-xs h-9"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {optionListForDropdown(availableTraps, traps, i, uniqueHazardsRequired).map(t => <SelectItem key={t} value={t} className="text-xs">{TRAP_DISPLAY_NAMES[t as TrapType]}</SelectItem>)}
@@ -322,11 +340,33 @@ export default function ControlsPanel({ onGenerate, isGenerating }: ControlsPane
           </div>
 
 
-          <div className="flex items-center justify-between pt-1 border-t border-border/30">
-            <Label htmlFor="bigger-dungeons" className="font-serif text-muted-foreground cursor-pointer">
-              {biggerDungeons ? 'Bigger Dungeons — 6x8' : 'Standard Dungeon — 6x6'}
-            </Label>
-            <Switch id="bigger-dungeons" checked={biggerDungeons} onCheckedChange={handleBiggerDungeonsChange} />
+          <div className="pt-1 border-t border-border/30 space-y-1.5">
+            <Label className="font-serif text-muted-foreground">Dungeon Size</Label>
+            <div className="flex items-center justify-between gap-2" role="group" aria-label="Dungeon size">
+              <button
+                type="button"
+                aria-pressed={!biggerDungeons}
+                onClick={() => handleBiggerDungeonsChange(false)}
+                className={[
+                  'flex-1 rounded border px-2 py-1 text-xs font-serif transition-colors',
+                  !biggerDungeons ? 'bg-primary text-primary-foreground border-primary' : 'bg-background/30 text-muted-foreground/70 border-border/30 hover:text-foreground',
+                ].join(' ')}
+              >
+                Standard 6×6
+              </button>
+              <Switch id="bigger-dungeons" aria-label="Toggle between Standard 6×6 and Bigger Dungeons 6×8" checked={biggerDungeons} onCheckedChange={handleBiggerDungeonsChange} />
+              <button
+                type="button"
+                aria-pressed={biggerDungeons}
+                onClick={() => handleBiggerDungeonsChange(true)}
+                className={[
+                  'flex-1 rounded border px-2 py-1 text-xs font-serif transition-colors',
+                  biggerDungeons ? 'bg-primary text-primary-foreground border-primary' : 'bg-background/30 text-muted-foreground/70 border-border/30 hover:text-foreground',
+                ].join(' ')}
+              >
+                Bigger Dungeons 6×8
+              </button>
+            </div>
           </div>
 
           {renderHazards()}
@@ -335,12 +375,29 @@ export default function ControlsPanel({ onGenerate, isGenerating }: ControlsPane
             <summary className="cursor-pointer font-serif text-primary">Advanced Options</summary>
             <div className="mt-4 space-y-6">
               <div className="space-y-2">
-                <Label htmlFor="seed" className="font-serif text-muted-foreground">Replay Seed</Label>
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="seed" className="font-serif text-muted-foreground">Replay Seed</Label>
+                  <div className="flex items-center gap-2">
+                    <Label htmlFor="seed-lock" className="font-serif text-xs text-muted-foreground cursor-pointer">{seedLocked ? 'Seed locked' : 'Lock seed'}</Label>
+                    <Switch
+                      id="seed-lock"
+                      checked={seedLocked}
+                      onCheckedChange={(locked) => {
+                        if (locked && !seedInput.trim() && currentSeed != null) setSeedInput(String(currentSeed));
+                        onSeedLockedChange(locked);
+                      }}
+                    />
+                  </div>
+                </div>
                 <div className="flex gap-2">
                   <Input id="seed" type="number" placeholder="Leave blank for random" value={seedInput} onChange={e => setSeedInput(e.target.value)} className="font-mono bg-background/50" />
                   <Button type="button" variant="outline" onClick={() => setSeedInput('')} disabled={!seedInput}>Clear</Button>
                 </div>
-                <p className="text-[11px] text-muted-foreground/60">Enter a shared seed to recreate a reported map with the current settings.</p>
+                <p className="text-[11px] text-muted-foreground/60">
+                  {seedLocked
+                    ? 'Locked: Conjure Map keeps this seed and only changes with your other settings.'
+                    : 'Enter a shared seed to recreate a reported map with the current settings. Leave blank for a fresh random seed each time.'}
+                </p>
               </div>
 
               <div className="space-y-2">
@@ -407,6 +464,7 @@ export default function ControlsPanel({ onGenerate, isGenerating }: ControlsPane
                         <SelectItem value="SECRET" className="font-mono text-xs">Secret Door</SelectItem>
                         <SelectItem value="PORTCULLIS" className="font-mono text-xs">Portcullises</SelectItem>
                         <SelectItem value="GATE_KEY" className="font-mono text-xs">Gate &amp; Key</SelectItem>
+                        <SelectItem value="RANDOM" className="font-mono text-xs">Random</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>

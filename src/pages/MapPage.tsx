@@ -56,6 +56,7 @@ export default function MapPage() {
   const [rerollSelection, setRerollSelection] = useState<RerollPlacementSelection>({ chests: true });
   const { toast } = useToast();
   const didGenerateInitialMap = useRef(false);
+  const [seedLocked, setSeedLocked] = useState(false);
 
   const handleGenerate = useCallback((options: any) => {
     setIsGenerating(true);
@@ -113,8 +114,9 @@ export default function MapPage() {
 
   const conjureFreshMap = useCallback(() => {
     if (!lastOptions) return;
-    handleGenerate({ ...lastOptions, seed: null });
-  }, [lastOptions, handleGenerate]);
+    // Seed lock: keep the current map's seed instead of drawing a fresh one.
+    handleGenerate({ ...lastOptions, seed: seedLocked && map?.seed != null ? map.seed : null });
+  }, [lastOptions, handleGenerate, seedLocked, map]);
 
   useEffect(() => {
     // Generate the initial map once. Do not tie this to handleGenerate identity; in dev/HMR
@@ -174,7 +176,7 @@ export default function MapPage() {
         </div>
 
         <div className="lg:col-span-4 flex flex-col gap-6 print:hidden">
-          <ControlsPanel onGenerate={handleGenerate} isGenerating={isGenerating} currentSeed={map?.seed} />
+          <ControlsPanel onGenerate={handleGenerate} isGenerating={isGenerating} currentSeed={map?.seed} seedLocked={seedLocked} onSeedLockedChange={setSeedLocked} />
           {map && (
             <div className="rounded border border-border/30 bg-card/50 p-3 space-y-3">
               <div className="font-serif text-primary">Reroll Placement</div>
