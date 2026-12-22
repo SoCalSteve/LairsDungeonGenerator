@@ -31,6 +31,7 @@ import {
   type ChestSpread,
   type ChallengeSelection,
 } from '@/lib/generator';
+import type { CoordMode } from '@/components/MapGrid';
 
 interface ControlsPanelProps {
   onGenerate: (options: any) => void;
@@ -38,6 +39,8 @@ interface ControlsPanelProps {
   currentSeed: number | null | undefined;
   seedLocked: boolean;
   onSeedLockedChange: (locked: boolean) => void;
+  coordMode: CoordMode;
+  onCoordModeChange: (mode: CoordMode) => void;
 }
 
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -109,7 +112,7 @@ function resolveHazardSelections(
   };
 }
 
-export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, seedLocked, onSeedLockedChange }: ControlsPanelProps) {
+export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, seedLocked, onSeedLockedChange, coordMode, onCoordModeChange }: ControlsPanelProps) {
   const { toast } = useToast();
 
   const [seedInput, setSeedInput] = useState<string>('');
@@ -365,6 +368,34 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
                 ].join(' ')}
               >
                 Bigger Dungeons 6×8
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-1 border-t border-border/30 space-y-1.5">
+            <Label className="font-serif text-muted-foreground">Coordinates</Label>
+            <div className="flex items-center gap-2" role="group" aria-label="Coordinate display">
+              <button
+                type="button"
+                aria-pressed={coordMode === 'cell'}
+                onClick={() => onCoordModeChange('cell')}
+                className={[
+                  'flex-1 rounded border px-2 py-1 text-xs font-serif transition-colors',
+                  coordMode === 'cell' ? 'bg-primary text-primary-foreground border-primary' : 'bg-background/30 text-muted-foreground/70 border-border/30 hover:text-foreground',
+                ].join(' ')}
+              >
+                In-cell
+              </button>
+              <button
+                type="button"
+                aria-pressed={coordMode === 'frame'}
+                onClick={() => onCoordModeChange('frame')}
+                className={[
+                  'flex-1 rounded border px-2 py-1 text-xs font-serif transition-colors',
+                  coordMode === 'frame' ? 'bg-primary text-primary-foreground border-primary' : 'bg-background/30 text-muted-foreground/70 border-border/30 hover:text-foreground',
+                ].join(' ')}
+              >
+                Outer Frame
               </button>
             </div>
           </div>

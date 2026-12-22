@@ -156,3 +156,99 @@
 .cell-hover:hover {
   background-color: hsl(var(--primary) / 0.1);
 }
+/* ── Map board aesthetics ─────────────────────────────────────────────── */
+.map-board {
+  --map-coord-gutter: clamp(18px, 4.2vw, 30px);
+  padding: clamp(9px, 2.2vw, 16px);
+  background:
+    linear-gradient(160deg, #3a2c20 0%, #241a13 45%, #1a120d 100%);
+  border: 1px solid rgba(201, 173, 134, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 200, 0.14),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.55),
+    0 0 40px -10px hsl(var(--primary) / 0.3);
+}
+
+.map-coord-label {
+  font-family: 'Cinzel', serif;
+  font-weight: 700;
+  font-size: clamp(10px, 2.4vw, 15px);
+  letter-spacing: 0.04em;
+  color: #e6cf9f;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.8);
+}
+
+.map-playfield {
+  border-radius: 3px;
+  background: #1d1712;
+}
+
+.map-tile {
+  background-color: #26201a;
+  background-image:
+    linear-gradient(150deg, rgba(255, 240, 215, 0.05) 0%, rgba(255, 240, 215, 0.0) 45%, rgba(0, 0, 0, 0.22) 100%),
+    url("data:image/svg+xml,%3Csvg viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.10'/%3E%3C/svg%3E");
+  box-shadow:
+    inset 0 0 0 1px rgba(8, 6, 4, 0.75),
+    inset 1.5px 1.5px 0 rgba(255, 235, 205, 0.06),
+    inset -1.5px -1.5px 0 rgba(0, 0, 0, 0.35);
+}
+
+.map-tile-alt {
+  background-color: #221d17;
+}
+
+.map-corner-coord {
+  font-family: 'Spline Sans Mono', monospace;
+  font-size: 7px;
+  line-height: 1;
+  font-weight: 600;
+  color: rgba(236, 224, 200, 0.62);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.8);
+}
+
+@media (min-width: 768px) {
+  .map-corner-coord { font-size: 9px; }
+}
+
+.map-item-label {
+  color: #f6efe2;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 3px rgba(0, 0, 0, 0.8);
+  overflow-wrap: anywhere;
+  hyphens: manual;
+}
+
+.map-scrounge-pip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 12px;
+  height: 12px;
+  padding: 0 2px;
+  border-radius: 999px;
+  font-family: 'Spline Sans Mono', monospace;
+  font-size: 8px;
+  line-height: 1;
+  font-weight: 600;
+  color: rgba(226, 214, 190, 0.7);
+  background: rgba(10, 8, 6, 0.45);
+  border: 1px solid rgba(201, 173, 134, 0.22);
+}
+
+@media (min-width: 768px) {
+  .map-scrounge-pip { min-width: 15px; height: 15px; font-size: 9px; }
+}
+
+.map-corner-coord-empty {
+  font-size: 9px;
+  color: rgba(236, 224, 200, 0.72);
+}
+
+@media (min-width: 768px) {
+  .map-corner-coord-empty { font-size: 11px; }
+}
+
+.map-corner-pos {
+  left: max(7px, 9%);
+  top: max(6px, 7%);
+}

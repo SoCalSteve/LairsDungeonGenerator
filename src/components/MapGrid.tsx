@@ -13,9 +13,13 @@ import {
   coord,
 } from '@/lib/generator';
 
+export type CoordMode = 'cell' | 'frame';
+
 interface MapGridProps {
   map: GeneratedMap;
   isGenerating: boolean;
+  /** 'cell' (default): coordinate tag in the corner of every square. 'frame': A–F / 1–6(8) on the outer board edge. */
+  coordMode?: CoordMode;
 }
 
 const WIDTH = 6;
@@ -39,18 +43,18 @@ function SlimeIcon({ className = '' }: { className?: string }) {
 
 function StartIcon() {
   return (
-    <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-600 text-4xl font-black leading-none text-white shadow-lg md:h-14 md:w-14 md:text-5xl">
+    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-600 text-3xl font-black leading-none text-white shadow-lg sm:h-12 sm:w-12 sm:text-4xl md:h-14 md:w-14 md:text-5xl">
       S
     </div>
   );
 }
 
 function ChestIcon() {
-  return <IconByName name="Gift" className="h-10 w-10 text-amber-500 md:h-11 md:w-11" strokeWidth={2.2} />;
+  return <IconByName name="Gift" className="h-6 w-6 text-amber-500 sm:h-10 sm:w-10 md:h-11 md:w-11" strokeWidth={2.2} />;
 }
 
 function getObjectIcon(specificType: string): ReactNode {
-  const iconClass = 'h-9 w-9 md:h-10 md:w-10';
+  const iconClass = 'h-6 w-6 sm:h-9 sm:w-9 md:h-10 md:w-10';
   const icon = (name: string, color: string, stroke = 1.8) => <IconByName name={name} className={`${iconClass} ${color}`} strokeWidth={stroke} />;
 
   switch (specificType) {
@@ -100,7 +104,57 @@ function getObjectIcon(specificType: string): ReactNode {
   }
 }
 
-export default function MapGrid({ map, isGenerating }: MapGridProps) {
+type TileKind = 'start' | 'goal' | 'monster' | 'trap' | 'terrain' | 'feature' | 'empty';
+
+function tileKind(obj: { category: string; subtype: string } | undefined): TileKind {
+  if (!obj) return 'empty';
+  if (obj.category === 'START' || obj.subtype === 'START') return 'start';
+  if (obj.category === 'GOAL') return 'goal';
+  if (obj.subtype === 'MONSTER') return 'monster';
+  if (obj.subtype === 'TRAP') return 'trap';
+  if (obj.subtype === 'TERRAIN') return 'terrain';
+  return 'feature';
+}
+
+// Subtle category tints: [inner glow colour, frame colour]
+const TILE_TINTS: Record<Exclude<TileKind, 'terrain' | 'empty'>, [string, string]> = {
+  start: ['rgba(16, 185, 129, 0.30)', 'rgba(52, 211, 153, 0.70)'],
+  goal: ['rgba(245, 181, 68, 0.30)', 'rgba(251, 191, 36, 0.72)'],
+  monster: ['rgba(225, 29, 72, 0.30)', 'rgba(251, 113, 133, 0.70)'],
+  trap: ['rgba(234, 88, 12, 0.32)', 'rgba(251, 146, 60, 0.75)'],
+  feature: ['rgba(34, 211, 238, 0.22)', 'rgba(103, 232, 249, 0.60)'],
+};
+
+const TERRAIN_TINTS: Record<string, [string, string]> = {
+  CHASM: ['rgba(15, 23, 42, 0.70)', 'rgba(100, 116, 139, 0.75)'],
+  FLOOD: ['rgba(37, 99, 235, 0.34)', 'rgba(96, 165, 250, 0.72)'],
+  LAVA: ['rgba(220, 38, 38, 0.34)', 'rgba(248, 113, 113, 0.72)'],
+  MIST: ['rgba(203, 213, 225, 0.22)', 'rgba(203, 213, 225, 0.60)'],
+  SLIME: ['rgba(132, 204, 22, 0.28)', 'rgba(163, 230, 53, 0.65)'],
+};
+
+function tileTint(kind: TileKind, specificType?: string): [string, string] | null {
+  if (kind === 'empty') return null;
+  if (kind === 'terrain') return TERRAIN_TINTS[specificType ?? ''] ?? ['rgba(120, 113, 108, 0.30)', 'rgba(168, 162, 158, 0.65)'];
+  return TILE_TINTS[kind];
+}
+
+const WEIRD_WALL_COLORS: Record<string, string> = {
+  SECRET: '#fbbf24',
+  PORTCULLIS: '#22d3ee',
+  GATE: '#e879f9',
+  VEIL: '#a78bfa',
+};
+
+const WEIRD_WALL_LABELS: Record<string, string> = {
+  SECRET: 'Secret Door',
+  PORTCULLIS: 'Portcullis',
+  GATE: 'Gate',
+  VEIL: 'Veil',
+};
+
+export default function MapGrid({ map, isGenerating, coordMode = 'cell' }: MapGridProps) {
+  const showFrame = coordMode === 'frame';
   const HEIGHT = map.height;
   const [hoveredGoal, setHoveredGoal] = useState<Cell | null>(null);
   const [pinnedGoal, setPinnedGoal] = useState<Cell | null>(null);
@@ -124,123 +178,263 @@ export default function MapGrid({ map, isGenerating }: MapGridProps) {
   }, [map.seed, HEIGHT]);
 
   const cells = allCells(HEIGHT);
-  const cx = (x: number) => `${((x + 0.5) / WIDTH) * 100}%`;
-  const cy = (y: number) => `${((y + 0.5) / HEIGHT) * 100}%`;
+  // SVG overlay uses cell units (viewBox 0 0 WIDTH HEIGHT) so it lines up exactly with the inner grid.
+  const cx = (x: number) => x + 0.5;
+  const cy = (y: number) => y + 0.5;
   const aspectStyle = HEIGHT === 6 ? 'aspect-square' : 'aspect-[3/4]';
 
+  // ── Walls ────────────────────────────────────────────────────────────────
+  type Segment = { key: string; vertical: boolean; x: number; y: number; weird?: string };
+  const segments: Segment[] = [];
+  for (const cell of cells) {
+    const [x, y] = cell;
+    if (x < WIDTH - 1 && map.walls.has(wallKey(normalizeWall(cell, [x + 1, y])))) {
+      segments.push({ key: 'r-' + cellKey(cell), vertical: true, x: x + 1, y });
+    }
+    if (y < HEIGHT - 1 && map.walls.has(wallKey(normalizeWall(cell, [x, y + 1])))) {
+      segments.push({ key: 'b-' + cellKey(cell), vertical: false, x, y: y + 1 });
+    }
+  }
+  for (const [wk, type] of Array.from(map.weirdWalls ?? new Map<string, string>())) {
+    const [aKey, bKey] = wk.split('|');
+    const a = aKey.split(',').map(Number) as [number, number];
+    const b = bKey.split(',').map(Number) as [number, number];
+    const vertical = a[0] !== b[0];
+    const x = vertical ? Math.max(a[0], b[0]) : a[0];
+    const y = vertical ? a[1] : Math.max(a[1], b[1]);
+    segments.push({ key: 'w-' + wk, vertical, x, y, weird: type });
+  }
+
+  // Corner posts at every grid intersection touched by a wall end (plus the four board corners).
+  const postKeys = new Set<string>(['0,0', WIDTH + ',0', '0,' + HEIGHT, WIDTH + ',' + HEIGHT]);
+  for (const s of segments) {
+    if (s.vertical) { postKeys.add(s.x + ',' + s.y); postKeys.add(s.x + ',' + (s.y + 1)); }
+    else { postKeys.add(s.x + ',' + s.y); postKeys.add((s.x + 1) + ',' + s.y); }
+  }
+  const posts = Array.from(postKeys).map(k => k.split(',').map(Number) as [number, number]);
+
+  const segEnds = (s: Segment) => s.vertical
+    ? { x1: s.x, y1: s.y, x2: s.x, y2: s.y + 1 }
+    : { x1: s.x, y1: s.y, x2: s.x + 1, y2: s.y };
+
+  const renderRegularWall = (s: Segment) => {
+    const e = segEnds(s);
+    return (
+      <g key={s.key}>
+        <line {...e} stroke="#070504" strokeWidth={0.17} strokeLinecap="butt" opacity={0.85} />
+        <line {...e} stroke="#5b4634" strokeWidth={0.115} strokeLinecap="butt" />
+        <line {...e} stroke="#9c7d5c" strokeWidth={0.06} strokeLinecap="butt" />
+        <line {...e} stroke="#d9bf98" strokeWidth={0.018} strokeLinecap="butt" opacity={0.9}
+          transform={s.vertical ? 'translate(-0.022 0)' : 'translate(0 -0.022)'} />
+      </g>
+    );
+  };
+
+  const renderWeirdWall = (s: Segment) => {
+    const e = segEnds(s);
+    const type = s.weird ?? 'VEIL';
+    const color = WEIRD_WALL_COLORS[type] ?? WEIRD_WALL_COLORS.VEIL;
+    const mx = (e.x1 + e.x2) / 2;
+    const my = (e.y1 + e.y2) / 2;
+    const details: ReactNode[] = [];
+    if (type === 'PORTCULLIS') {
+      // Iron bars: evenly spaced ticks running across the wall.
+      for (let i = 1; i <= 5; i++) {
+        const t = i / 6;
+        const px = e.x1 + (e.x2 - e.x1) * t;
+        const py = e.y1 + (e.y2 - e.y1) * t;
+        details.push(s.vertical
+          ? <line key={i} x1={px - 0.075} y1={py} x2={px + 0.075} y2={py} stroke="#cffafe" strokeWidth={0.022} />
+          : <line key={i} x1={px} y1={py - 0.075} x2={px} y2={py + 0.075} stroke="#cffafe" strokeWidth={0.022} />);
+      }
+    }
+    return (
+      <g key={s.key}>
+        <title>{WEIRD_WALL_LABELS[type] ?? type}</title>
+        <line {...e} stroke="#070504" strokeWidth={0.17} strokeLinecap="butt" opacity={0.85} />
+        {type === 'SECRET' ? (
+          <>
+            {/* Secret door: stone-coloured wall with a dashed amber seam so it reads as hidden. */}
+            <line {...e} stroke="#6b543d" strokeWidth={0.115} strokeLinecap="butt" />
+            <line {...e} stroke={color} strokeWidth={0.04} strokeDasharray="0.11 0.07" strokeLinecap="butt" />
+          </>
+        ) : type === 'VEIL' ? (
+          <line {...e} stroke={color} strokeWidth={0.09} strokeDasharray="0.05 0.06" strokeLinecap="round" opacity={0.9} />
+        ) : (
+          <>
+            <line {...e} stroke={color} strokeWidth={0.115} strokeLinecap="butt" opacity={0.95} />
+            <line {...e} stroke="#0b0806" strokeWidth={0.07} strokeLinecap="butt" opacity={type === 'PORTCULLIS' ? 0.55 : 0.35} />
+          </>
+        )}
+        {details}
+        {type === 'GATE' && (
+          <g>
+            <circle cx={mx} cy={my} r={0.105} fill="#1a0f1c" stroke={color} strokeWidth={0.03} />
+            <rect x={mx - 0.045} y={my - 0.015} width={0.09} height={0.07} rx={0.012} fill={color} />
+            <path d={'M ' + (mx - 0.028) + ' ' + (my - 0.015) + ' a 0.028 0.03 0 0 1 0.056 0'} fill="none" stroke={color} strokeWidth={0.02} />
+          </g>
+        )}
+        {type === 'SECRET' && (
+          <circle cx={mx} cy={my} r={0.045} fill={color} stroke="#1a120a" strokeWidth={0.015} />
+        )}
+      </g>
+    );
+  };
+
+  const renderPost = ([ix, iy]: [number, number], i: number) => (
+    <g key={'post-' + i}>
+      <rect x={ix - 0.085} y={iy - 0.085} width={0.17} height={0.17} rx={0.025} fill="#070504" opacity={0.85} transform="translate(0.012 0.014)" />
+      <rect x={ix - 0.08} y={iy - 0.08} width={0.16} height={0.16} rx={0.025} fill="#4a3828" stroke="#1c140d" strokeWidth={0.014} />
+      <rect x={ix - 0.05} y={iy - 0.05} width={0.1} height={0.1} rx={0.015} fill="#8a6c4d" />
+      <rect x={ix - 0.045} y={iy - 0.045} width={0.05} height={0.05} rx={0.01} fill="#c9ad86" opacity={0.8} />
+    </g>
+  );
+
+  const colNumbers = Array.from({ length: WIDTH }, (_, i) => i + 1);
+  const rowLetters = Array.from({ length: HEIGHT }, (_, i) => coord([0, i])[0]);
+
   return (
-    <div className={`relative w-full ${aspectStyle} rounded-2xl border-[25px] border-primary/80 bg-card shadow-2xl map-glow overflow-hidden select-none`}>
-      <div className="absolute inset-0 opacity-10 pointer-events-none stone-texture" />
-      <div className="w-full h-full grid relative bg-card" style={{ gridTemplateColumns: `repeat(${WIDTH}, 1fr)`, gridTemplateRows: `repeat(${HEIGHT}, 1fr)` }}>
-        <div className="absolute inset-0 grid pointer-events-none" style={{ gridTemplateColumns: `repeat(${WIDTH}, 1fr)`, gridTemplateRows: `repeat(${HEIGHT}, 1fr)` }}>
-          {Array.from({ length: WIDTH * HEIGHT }).map((_, i) => <div key={`bg-${i}`} className="border border-border/25" />)}
-        </div>
+    <div className="map-board relative w-full rounded-xl shadow-2xl map-glow select-none">
+      <div
+        className="grid"
+        style={{
+          gridTemplateColumns: (showFrame ? 'var(--map-coord-gutter)' : '0px') + ' minmax(0, 1fr)',
+          gridTemplateRows: (showFrame ? 'var(--map-coord-gutter)' : '0px') + ' minmax(0, 1fr)',
+        }}
+      >
+        {/* Coordinate frame: column numbers 1–6 across the top, row letters A–F/A–H down the left (matches coord()). */}
+        {showFrame && <div aria-hidden="true" />}
+        {showFrame && <div
+          className="grid map-coord-row"
+          style={{ gridTemplateColumns: 'repeat(' + WIDTH + ', minmax(0, 1fr))' }}
+          aria-hidden="true"
+        >
+          {colNumbers.map(n => (
+            <div key={'col-' + n} className="flex items-center justify-center map-coord-label">{n}</div>
+          ))}
+        </div>}
+        {showFrame && <div
+          className="grid map-coord-col"
+          style={{ gridTemplateRows: 'repeat(' + HEIGHT + ', minmax(0, 1fr))' }}
+          aria-hidden="true"
+        >
+          {rowLetters.map(l => (
+            <div key={'row-' + l} className="flex items-center justify-center map-coord-label">{l}</div>
+          ))}
+        </div>}
 
-        {cells.map(cell => {
-          const [x, y] = cell;
-          const key = cellKey(cell);
-          const obj = map.objects.get(key);
-          const scrounge = scroungeValues.get(key) ?? 0;
-          const isGoal = obj?.category === 'GOAL';
-          const isPathCell = activePathCells.includes(key);
-          const isStart = obj?.category === 'START';
+        {/* Inner play area: the SVG overlay is positioned against THIS box, not the coordinate frame. */}
+        <div className={'relative w-full ' + aspectStyle + ' map-playfield overflow-visible'} style={{ gridColumn: 2, gridRow: 2 }}>
+          <div
+            className="absolute inset-0 grid"
+            style={{ gridTemplateColumns: 'repeat(' + WIDTH + ', 1fr)', gridTemplateRows: 'repeat(' + HEIGHT + ', 1fr)' }}
+          >
+            {cells.map(cell => {
+              const [x, y] = cell;
+              const key = cellKey(cell);
+              const obj = map.objects.get(key);
+              const scrounge = scroungeValues.get(key) ?? 0;
+              const isGoal = obj?.category === 'GOAL';
+              const isPathCell = activePathCells.includes(key);
+              const isPinned = !!pinnedGoal && cellKey(pinnedGoal) === key;
+              const kind = tileKind(obj);
+              const tint = tileTint(kind, obj?.specificType);
+              const label = coord(cell);
 
-          return (
-            <motion.div
-              key={`${map.seed}-${HEIGHT}-${key}`}
-              className={[
-                'relative flex items-center justify-center transition-colors duration-300 overflow-hidden',
-                isGoal ? 'cursor-pointer hover:bg-primary/5' : '',
-                isPathCell ? (validPath ? 'bg-primary/10' : 'bg-destructive/10') : '',
-                pinnedGoal && cellKey(pinnedGoal) === key ? 'bg-primary/20 ring-1 ring-inset ring-primary/50' : '',
-              ].join(' ')}
-              style={{ gridColumn: x + 1, gridRow: y + 1 }}
-              onMouseEnter={() => isGoal && setHoveredGoal(cell)}
-              onMouseLeave={() => isGoal && setHoveredGoal(null)}
-              onClick={() => {
-                if (isGoal) setPinnedGoal(prev => (prev && cellKey(prev) === key) ? null : cell);
-                else setPinnedGoal(null);
-              }}
-              initial={{ opacity: 0, scale: 0.8 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.3, delay: isGenerating ? 0 : (x + y) * 0.02 }}
-            >
-              {obj ? (
-                <div className="flex h-full w-full flex-col items-center justify-center gap-1 px-1 text-center">
-                  {getObjectIcon(obj.specificType)}
-                  <div className="max-w-full px-0.5 text-center text-[7px] font-semibold leading-tight text-foreground/85 md:text-[9px]">
-                    {obj.name}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-col items-center justify-center gap-0.5 px-1 text-center select-none">
-                  <div className="font-mono text-xs md:text-sm text-muted-foreground/60">{coord(cell)}</div>
-                  <div className="text-[7px] md:text-[8px] uppercase tracking-tight text-muted-foreground/60">SCROUNGE: {scrounge}</div>
-                </div>
+              return (
+                <motion.div
+                  key={map.seed + '-' + HEIGHT + '-' + key}
+                  className={[
+                    'map-tile relative flex items-center justify-center transition-colors duration-300',
+                    (x + y) % 2 === 1 ? 'map-tile-alt' : '',
+                    isGoal ? 'cursor-pointer' : '',
+                  ].join(' ')}
+                  style={{ gridColumn: x + 1, gridRow: y + 1 }}
+                  title={obj ? label + ' · ' + obj.name : label + ' · Scrounge value: ' + scrounge}
+                  onMouseEnter={() => isGoal && setHoveredGoal(cell)}
+                  onMouseLeave={() => isGoal && setHoveredGoal(null)}
+                  onClick={() => {
+                    if (isGoal) setPinnedGoal(prev => (prev && cellKey(prev) === key) ? null : cell);
+                    else setPinnedGoal(null);
+                  }}
+                  initial={{ opacity: 0, scale: 0.8 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.3, delay: isGenerating ? 0 : (x + y) * 0.02 }}
+                >
+                  {tint && (
+                    <div
+                      className="pointer-events-none absolute inset-[3px] rounded-[4px] md:inset-[4px]"
+                      style={{
+                        background: 'radial-gradient(ellipse at center, ' + tint[0] + ' 0%, ' + tint[0].replace(/[\d.]+\)$/, '0.06)') + ' 78%)',
+                        boxShadow: 'inset 0 0 0 1.5px ' + tint[1] + ', inset 0 0 10px ' + tint[0],
+                      }}
+                    />
+                  )}
+                  {isGoal && <div className="pointer-events-none absolute inset-[3px] rounded-[4px] bg-primary/0 transition-colors hover:bg-primary/10 md:inset-[4px]" />}
+                  {isPathCell && (
+                    <div className={'pointer-events-none absolute inset-[2px] rounded-[4px] ' + (validPath ? 'bg-primary/25 ring-1 ring-inset ring-primary/50' : 'bg-destructive/25 ring-1 ring-inset ring-destructive/50')} />
+                  )}
+                  {isPinned && <div className="pointer-events-none absolute inset-[1px] rounded-[5px] ring-2 ring-inset ring-primary shadow-[0_0_12px_hsl(var(--primary)/0.55)]" />}
+
+                  {obj ? (
+                    <>
+                      {!showFrame && <span className="map-corner-coord pointer-events-none map-corner-pos absolute z-[2]">{label}</span>}
+                      <div className="relative z-[1] flex h-full w-full flex-col items-center justify-center gap-0.5 px-0.5 pt-0.5 text-center sm:px-1 sm:pt-1 md:gap-1">
+                        {getObjectIcon(obj.specificType)}
+                        <div className="map-item-label max-w-full px-0.5 text-center text-[8px] font-bold leading-[1.05] tracking-tight sm:text-[9px] sm:tracking-normal md:text-[11px]">
+                          {obj.name}
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {!showFrame && <span className="map-corner-coord map-corner-coord-empty pointer-events-none map-corner-pos absolute z-[2]">{label}</span>}
+                      <span
+                        className="map-scrounge-pip pointer-events-none absolute bottom-[6px] left-1/2 z-[2] -translate-x-1/2 md:bottom-[8px]"
+                        title={'Scrounge value: ' + scrounge}
+                      >
+                        {scrounge}
+                      </span>
+                    </>
+                  )}
+                </motion.div>
+              );
+            })}
+          </div>
+
+          <svg
+            className="absolute inset-0 w-full h-full pointer-events-none z-10"
+            viewBox={'0 0 ' + WIDTH + ' ' + HEIGHT}
+            preserveAspectRatio="none"
+            style={{ overflow: 'visible' }}
+          >
+            {/* Refined outer dungeon border (beveled stone), replacing the old chunky 25px bar. */}
+            <rect x={0} y={0} width={WIDTH} height={HEIGHT} fill="none" stroke="#070504" strokeWidth={0.2} opacity={0.9} />
+            <rect x={0} y={0} width={WIDTH} height={HEIGHT} fill="none" stroke="#5b4634" strokeWidth={0.14} />
+            <rect x={0} y={0} width={WIDTH} height={HEIGHT} fill="none" stroke="#a5855f" strokeWidth={0.05} />
+
+            {segments.filter(s => !s.weird).map(renderRegularWall)}
+            {segments.filter(s => s.weird).map(renderWeirdWall)}
+            {posts.map(renderPost)}
+
+            <AnimatePresence>
+              {activeGoal && activePathCells.length > 1 && (
+                <motion.g initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
+                  {activePathCells.slice(0, -1).map((key, i) => {
+                    const a = key.split(',').map(Number) as [number, number];
+                    const b = activePathCells[i + 1].split(',').map(Number) as [number, number];
+                    return <motion.line key={'path-' + i + '-' + key} x1={cx(a[0])} y1={cy(a[1])} x2={cx(b[0])} y2={cy(b[1])} stroke="#070504" strokeWidth="0.075" strokeLinecap="round" opacity={0.6} />;
+                  })}
+                  {activePathCells.slice(0, -1).map((key, i) => {
+                    const a = key.split(',').map(Number) as [number, number];
+                    const b = activePathCells[i + 1].split(',').map(Number) as [number, number];
+                    return <motion.line key={'pathfg-' + i + '-' + key} x1={cx(a[0])} y1={cy(a[1])} x2={cx(b[0])} y2={cy(b[1])} stroke="currentColor" strokeWidth="0.04" strokeLinecap="round" strokeDasharray="0.09 0.06" className={validPath ? 'text-amber-200' : 'text-red-300'} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25, delay: i * 0.03 }} />;
+                  })}
+                </motion.g>
               )}
-            </motion.div>
-          );
-        })}
-
-        <svg className="absolute inset-0 w-full h-full pointer-events-none z-10" style={{ overflow: 'visible' }}>
-          {cells.map(cell => {
-            const [x, y] = cell;
-            const elements: ReactNode[] = [];
-            if (x < WIDTH - 1) {
-              const wall = normalizeWall(cell, [x + 1, y]);
-              if (map.walls.has(wallKey(wall))) {
-                const px = `${((x + 1) / WIDTH) * 100}%`;
-                const py1 = `${(y / HEIGHT) * 100}%`;
-                const py2 = `${((y + 1) / HEIGHT) * 100}%`;
-                elements.push(<line key={`wall-r-${cellKey(cell)}`} x1={px} y1={py1} x2={px} y2={py2} stroke="currentColor" strokeWidth="4" strokeLinecap="round" className="text-primary" filter="drop-shadow(0px 2px 2px rgba(0,0,0,0.5))" />);
-              }
-            }
-            if (y < HEIGHT - 1) {
-              const wall = normalizeWall(cell, [x, y + 1]);
-              if (map.walls.has(wallKey(wall))) {
-                const py = `${((y + 1) / HEIGHT) * 100}%`;
-                const px1 = `${(x / WIDTH) * 100}%`;
-                const px2 = `${((x + 1) / WIDTH) * 100}%`;
-                elements.push(<line key={`wall-b-${cellKey(cell)}`} x1={px1} y1={py} x2={px2} y2={py} stroke="currentColor" strokeWidth="4" strokeLinecap="round" className="text-primary" filter="drop-shadow(0px 2px 2px rgba(0,0,0,0.5))" />);
-              }
-            }
-            return elements;
-          })}
-
-
-
-          {Array.from(map.weirdWalls ?? new Map()).map(([wk, type]) => {
-            const [aKey, bKey] = wk.split('|');
-            const a = aKey.split(',').map(Number) as [number, number];
-            const b = bKey.split(',').map(Number) as [number, number];
-            const vertical = a[0] !== b[0];
-            const x = vertical ? Math.max(a[0], b[0]) : a[0];
-            const y = vertical ? a[1] : Math.max(a[1], b[1]);
-            const className = type === 'SECRET' ? 'text-amber-400' : type === 'PORTCULLIS' ? 'text-cyan-400' : type === 'GATE' ? 'text-fuchsia-400' : 'text-violet-400';
-            if (vertical) {
-              const px = `${(x / WIDTH) * 100}%`;
-              const py1 = `${(y / HEIGHT) * 100}%`;
-              const py2 = `${((y + 1) / HEIGHT) * 100}%`;
-              return <line key={`weird-${wk}`} x1={px} y1={py1} x2={px} y2={py2} stroke="currentColor" strokeWidth="6" strokeLinecap="butt" strokeDasharray="16 12" className={className} filter="drop-shadow(0px 2px 2px rgba(0,0,0,0.5))" />;
-            }
-            const py = `${(y / HEIGHT) * 100}%`;
-            const px1 = `${(x / WIDTH) * 100}%`;
-            const px2 = `${((x + 1) / WIDTH) * 100}%`;
-            return <line key={`weird-${wk}`} x1={px1} y1={py} x2={px2} y2={py} stroke="currentColor" strokeWidth="6" strokeLinecap="butt" strokeDasharray="16 12" className={className} filter="drop-shadow(0px 2px 2px rgba(0,0,0,0.5))" />;
-          })}
-
-          <AnimatePresence>
-            {activeGoal && activePathCells.length > 1 && (
-              <motion.g initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
-                {activePathCells.slice(0, -1).map((key, i) => {
-                  const a = key.split(',').map(Number) as [number, number];
-                  const b = activePathCells[i + 1].split(',').map(Number) as [number, number];
-                  return <motion.line key={`path-${i}-${key}`} x1={cx(a[0])} y1={cy(a[1])} x2={cx(b[0])} y2={cy(b[1])} stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeDasharray="6 4" className={validPath ? 'text-primary/70' : 'text-destructive/70'} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.25, delay: i * 0.03 }} />;
-                })}
-              </motion.g>
-            )}
-          </AnimatePresence>
-        </svg>
+            </AnimatePresence>
+          </svg>
+        </div>
       </div>
     </div>
   );

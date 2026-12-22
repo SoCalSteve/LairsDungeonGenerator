@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { generateMap, rerollPlacements, coord, wallName, parseKey, WEIRD_WALL_DISPLAY_NAMES } from '@/lib/generator';
 import type { GeneratedMap, RerollPlacementSelection } from '@/lib/generator';
-import MapGrid from '@/components/MapGrid';
+import MapGrid, { type CoordMode } from '@/components/MapGrid';
 import ControlsPanel from '@/components/ControlsPanel';
 import InfoPanel from '@/components/InfoPanel';
 import { useToast } from '@/hooks/use-toast';
@@ -57,6 +57,7 @@ export default function MapPage() {
   const { toast } = useToast();
   const didGenerateInitialMap = useRef(false);
   const [seedLocked, setSeedLocked] = useState(false);
+  const [coordMode, setCoordMode] = useState<CoordMode>('cell');
 
   const handleGenerate = useCallback((options: any) => {
     setIsGenerating(true);
@@ -163,7 +164,7 @@ export default function MapPage() {
       <div className="w-full max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-8 flex justify-center lg:justify-start">
           <div className="w-full max-w-2xl">
-            {map ? <MapGrid map={map} isGenerating={isGenerating} /> : <div className="w-full aspect-square border-2 border-border/50 border-dashed rounded-lg flex items-center justify-center text-muted-foreground"><span className="animate-pulse">Preparing parchment...</span></div>}
+            {map ? <MapGrid map={map} isGenerating={isGenerating} coordMode={coordMode} /> : <div className="w-full aspect-square border-2 border-border/50 border-dashed rounded-lg flex items-center justify-center text-muted-foreground"><span className="animate-pulse">Preparing parchment...</span></div>}
             {map && (
               <div className="mt-3 flex items-center justify-center gap-2 rounded border border-border/30 bg-card/50 p-2 text-sm print:hidden">
                 <span className="text-muted-foreground">Seed:</span>
@@ -176,7 +177,7 @@ export default function MapPage() {
         </div>
 
         <div className="lg:col-span-4 flex flex-col gap-6 print:hidden">
-          <ControlsPanel onGenerate={handleGenerate} isGenerating={isGenerating} currentSeed={map?.seed} seedLocked={seedLocked} onSeedLockedChange={setSeedLocked} />
+          <ControlsPanel onGenerate={handleGenerate} isGenerating={isGenerating} currentSeed={map?.seed} seedLocked={seedLocked} onSeedLockedChange={setSeedLocked} coordMode={coordMode} onCoordModeChange={setCoordMode} />
           {map && (
             <div className="rounded border border-border/30 bg-card/50 p-3 space-y-3">
               <div className="font-serif text-primary">Reroll Placement</div>
