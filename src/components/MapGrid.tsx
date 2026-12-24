@@ -436,6 +436,12 @@ export default function MapGrid({ map, isGenerating, coordMode = 'cell' }: MapGr
           </svg>
         </div>
       </div>
+
+      {/* Subtle legend: explains the small bottom-center number in empty cells. */}
+      <div className="mt-2 flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground/70 print:text-black" title="The small number at the bottom center of each empty cell is its Scrounge value.">
+        <span className="map-scrounge-pip" aria-hidden="true">2</span>
+        <span className="font-serif">Bottom number = Scrounge</span>
+      </div>
     </div>
   );
 }

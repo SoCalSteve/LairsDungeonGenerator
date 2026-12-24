@@ -4,6 +4,7 @@ import type { GeneratedMap, RerollPlacementSelection } from '@/lib/generator';
 import MapGrid, { type CoordMode } from '@/components/MapGrid';
 import ControlsPanel from '@/components/ControlsPanel';
 import InfoPanel from '@/components/InfoPanel';
+import ReportMapDialog from '@/components/ReportMapDialog';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -53,10 +54,10 @@ export default function MapPage() {
   const [map, setMap] = useState<GeneratedMap | null>(null);
   const [lastOptions, setLastOptions] = useState<any | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [rerollSelection, setRerollSelection] = useState<RerollPlacementSelection>({ chests: true });
+  const [rerollSelection, setRerollSelection] = useState<RerollPlacementSelection>({});
   const { toast } = useToast();
   const didGenerateInitialMap = useRef(false);
-  const [seedLocked, setSeedLocked] = useState(false);
+  const [seedLocked, setSeedLocked] = useState(true);
   const [coordMode, setCoordMode] = useState<CoordMode>('cell');
 
   const handleGenerate = useCallback((options: any) => {
@@ -150,6 +151,7 @@ export default function MapPage() {
     { key: 'monsters', label: 'Monsters' },
     { key: 'traps', label: 'Traps' },
   ];
+  const hasRerollSelection = rerollOptions.some(opt => Boolean(rerollSelection[opt.key]));
 
   return (
     <div className="min-h-[100dvh] w-full bg-background stone-texture flex flex-col items-center p-4 md:p-8 font-serif print:bg-white print:text-black">
@@ -157,7 +159,10 @@ export default function MapPage() {
         <div>
           <h1 className="text-3xl md:text-5xl font-bold tracking-wider text-primary" style={{ fontFamily: 'Cinzel, serif' }}>Lairs Map Generator</h1>
           <p className="text-muted-foreground mt-2 italic text-lg">Cartography for the brave and the doomed</p>
-          <p className="text-muted-foreground/70 mt-1 text-sm">Unofficial fan-made utility. Share the seed and selected options when reporting a map.</p>
+          <div className="mt-1 flex flex-wrap items-center justify-center gap-2 md:justify-start">
+            <p className="text-muted-foreground/70 text-sm">Unofficial fan-made utility.</p>
+            <ReportMapDialog map={map} lastOptions={lastOptions} seedLocked={seedLocked} coordMode={coordMode} />
+          </div>
         </div>
       </header>
 
@@ -189,7 +194,8 @@ export default function MapPage() {
                   </Label>
                 ))}
               </div>
-              <Button variant="outline" className="w-full" onClick={handleRerollSelected} disabled={isGenerating}>Reroll Selected Placements</Button>
+              <Button variant="outline" className="w-full" onClick={handleRerollSelected} disabled={isGenerating || !hasRerollSelection}>Reroll Selected Placements</Button>
+              {!hasRerollSelection && <p className="text-[11px] text-muted-foreground/70">Select at least one placement type to enable rerolling.</p>}
               <p className="text-[11px] text-muted-foreground/70">Keeps unchecked items fixed. Hazard types are preserved; only locations change.</p>
             </div>
           )}
