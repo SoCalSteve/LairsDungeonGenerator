@@ -50,7 +50,35 @@ function StartIcon() {
 }
 
 function ChestIcon() {
-  return <IconByName name="Gift" className="h-6 w-6 text-amber-500 sm:h-10 sm:w-10 md:h-11 md:w-11" strokeWidth={2.2} />;
+  // Inline SVG treasure chest: curved lid, metal bands, and a center clasp with keyhole.
+  return (
+    <svg
+      viewBox="0 0 64 64"
+      className="h-6 w-6 text-amber-500 sm:h-10 sm:w-10 md:h-11 md:w-11"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={3}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {/* Chest body and domed lid */}
+      <path d="M8 28c0-11 10-18 24-18s24 7 24 18v24a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V28Z" fill="currentColor" fillOpacity={0.18} />
+      {/* Lid seam */}
+      <path d="M8 28h48" />
+      {/* Metal bands */}
+      <path d="M19 12.5c-1.5 5-2 10-2 15.5v28" strokeWidth={2.6} />
+      <path d="M45 12.5c1.5 5 2 10 2 15.5v28" strokeWidth={2.6} />
+      {/* Feet */}
+      <path d="M13 56v3M51 56v3" strokeWidth={2.6} />
+      {/* Center clasp */}
+      <rect x="26.5" y="23" width="11" height="13" rx="2" fill="#1a120b" />
+      <rect x="26.5" y="23" width="11" height="13" rx="2" />
+      {/* Keyhole */}
+      <circle cx="32" cy="28" r="1.8" fill="currentColor" stroke="none" />
+      <path d="M32 29.5v3.5" strokeWidth={2.2} />
+    </svg>
+  );
 }
 
 function getObjectIcon(specificType: string): ReactNode {
