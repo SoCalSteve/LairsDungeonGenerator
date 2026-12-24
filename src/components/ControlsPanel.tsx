@@ -408,17 +408,6 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <Label htmlFor="seed" className="font-serif text-muted-foreground">Replay Seed</Label>
-                  <div className="flex items-center gap-2">
-                    <Label htmlFor="seed-lock" className="font-serif text-xs text-muted-foreground cursor-pointer">{seedLocked ? 'Seed locked' : 'Lock seed'}</Label>
-                    <Switch
-                      id="seed-lock"
-                      checked={seedLocked}
-                      onCheckedChange={(locked) => {
-                        if (locked && !seedInput.trim() && currentSeed != null) setSeedInput(String(currentSeed));
-                        onSeedLockedChange(locked);
-                      }}
-                    />
-                  </div>
                 </div>
                 <div className="flex gap-2">
                   <Input id="seed" type="number" placeholder="Leave blank for random" value={seedInput} onChange={e => setSeedInput(e.target.value)} className="font-mono bg-background/50" />

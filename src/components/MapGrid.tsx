@@ -1,5 +1,6 @@
 import { useState, useEffect, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { LAIRS_HAZARD_ICONS } from './LairsIcons';
 import * as Lucide from 'lucide-react';
 import {
   GeneratedMap,
@@ -105,29 +106,29 @@ function getObjectIcon(specificType: string): ReactNode {
     case 'VOID': return icon('Eclipse', 'text-violet-500');
     case 'CHRONO': return icon('Clock3', 'text-cyan-400');
     case 'PEDE': return icon('Worm', 'text-amber-500');
-    case 'BLOB': return <SlimeIcon className={`${iconClass} text-purple-500`} />;
-    case 'TANGLETHORN': return icon('Leaf', 'text-emerald-500');
-    case 'AUTOFLAIL': return icon('Hammer', 'text-red-500');
-    case 'GOLEM': return icon('Armchair', 'text-orange-700');
-    case 'MOB': return icon('Ghost', 'text-indigo-300');
-    case 'HULK': return icon('TrainFront', 'text-orange-400');
-    case 'SAW': return icon('CircleSlash', 'text-slate-400');
-    case 'CACTI': return icon('Flower2', 'text-green-500');
-    case 'GOB': return icon('Skull', 'text-lime-500');
-    case 'HOUND': return icon('Dog', 'text-yellow-700');
-    case 'CARPET': return icon('ScrollText', 'text-red-700');
-    case 'BAT': return icon('Moon', 'text-violet-300');
-    case 'POT': return icon('CookingPot', 'text-stone-400');
-    case 'PIT': return icon('Locate', 'text-stone-500');
-    case 'BLINK': return icon('Sparkles', 'text-violet-400');
-    case 'SWARM': return icon('Rat', 'text-yellow-600');
-    case 'WALLS': return icon('AlignHorizontalSpaceAround', 'text-orange-500');
-    case 'MAD': return icon('Shirt', 'text-pink-500');
-    case 'FLARE': return icon('Sun', 'text-yellow-400');
-    case 'HOWL': return icon('Bug', 'text-amber-600');
-    case 'SPORE': return icon('Mushroom', 'text-fuchsia-400');
-    case 'SNARE': return icon('Chain', 'text-slate-400');
-    case 'SIREN': return icon('TreePine', 'text-emerald-500');
+    case 'BLOB': { const HazardIcon = LAIRS_HAZARD_ICONS['BLOB']; return <HazardIcon className={`${iconClass} text-purple-500`} />; }
+    case 'TANGLETHORN': { const HazardIcon = LAIRS_HAZARD_ICONS['TANGLETHORN']; return <HazardIcon className={`${iconClass} text-emerald-500`} />; }
+    case 'AUTOFLAIL': { const HazardIcon = LAIRS_HAZARD_ICONS['AUTOFLAIL']; return <HazardIcon className={`${iconClass} text-red-500`} />; }
+    case 'GOLEM': { const HazardIcon = LAIRS_HAZARD_ICONS['GOLEM']; return <HazardIcon className={`${iconClass} text-orange-600`} />; }
+    case 'MOB': { const HazardIcon = LAIRS_HAZARD_ICONS['MOB']; return <HazardIcon className={`${iconClass} text-indigo-300`} />; }
+    case 'HULK': { const HazardIcon = LAIRS_HAZARD_ICONS['HULK']; return <HazardIcon className={`${iconClass} text-orange-400`} />; }
+    case 'SAW': { const HazardIcon = LAIRS_HAZARD_ICONS['SAW']; return <HazardIcon className={`${iconClass} text-slate-300`} />; }
+    case 'CACTI': { const HazardIcon = LAIRS_HAZARD_ICONS['CACTI']; return <HazardIcon className={`${iconClass} text-green-500`} />; }
+    case 'GOB': { const HazardIcon = LAIRS_HAZARD_ICONS['GOB']; return <HazardIcon className={`${iconClass} text-lime-500`} />; }
+    case 'HOUND': { const HazardIcon = LAIRS_HAZARD_ICONS['HOUND']; return <HazardIcon className={`${iconClass} text-amber-600`} />; }
+    case 'CARPET': { const HazardIcon = LAIRS_HAZARD_ICONS['CARPET']; return <HazardIcon className={`${iconClass} text-red-600`} />; }
+    case 'BAT': { const HazardIcon = LAIRS_HAZARD_ICONS['BAT']; return <HazardIcon className={`${iconClass} text-violet-300`} />; }
+    case 'POT': { const HazardIcon = LAIRS_HAZARD_ICONS['POT']; return <HazardIcon className={`${iconClass} text-stone-300`} />; }
+    case 'PIT': { const HazardIcon = LAIRS_HAZARD_ICONS['PIT']; return <HazardIcon className={`${iconClass} text-amber-600`} />; }
+    case 'BLINK': { const HazardIcon = LAIRS_HAZARD_ICONS['BLINK']; return <HazardIcon className={`${iconClass} text-violet-400`} />; }
+    case 'SWARM': { const HazardIcon = LAIRS_HAZARD_ICONS['SWARM']; return <HazardIcon className={`${iconClass} text-yellow-500`} />; }
+    case 'WALLS': { const HazardIcon = LAIRS_HAZARD_ICONS['WALLS']; return <HazardIcon className={`${iconClass} text-orange-500`} />; }
+    case 'MAD': { const HazardIcon = LAIRS_HAZARD_ICONS['MAD']; return <HazardIcon className={`${iconClass} text-pink-500`} />; }
+    case 'FLARE': { const HazardIcon = LAIRS_HAZARD_ICONS['FLARE']; return <HazardIcon className={`${iconClass} text-yellow-300`} />; }
+    case 'HOWL': { const HazardIcon = LAIRS_HAZARD_ICONS['HOWL']; return <HazardIcon className={`${iconClass} text-amber-500`} />; }
+    case 'SPORE': { const HazardIcon = LAIRS_HAZARD_ICONS['SPORE']; return <HazardIcon className={`${iconClass} text-fuchsia-400`} />; }
+    case 'SNARE': { const HazardIcon = LAIRS_HAZARD_ICONS['SNARE']; return <HazardIcon className={`${iconClass} text-slate-300`} />; }
+    case 'SIREN': { const HazardIcon = LAIRS_HAZARD_ICONS['SIREN']; return <HazardIcon className={`${iconClass} text-emerald-400`} />; }
     default: return null;
   }
 }

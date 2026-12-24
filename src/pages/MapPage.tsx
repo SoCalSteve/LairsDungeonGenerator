@@ -9,6 +9,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 
 function buildMapText(map: GeneratedMap): string {
   const objects = Array.from(map.objects.entries())
@@ -176,6 +177,16 @@ export default function MapPage() {
                 <span className="font-mono text-primary">{map.seed}</span>
                 <Button variant="outline" size="sm" onClick={copySeed}>Copy Seed</Button>
                 <Button variant="default" size="sm" onClick={conjureFreshMap} disabled={isGenerating}>Conjure Map</Button>
+                {/* Lock Seed sits beside the seed and Conjure Map so it's obvious why a locked seed repeats. */}
+                <div
+                  className="ml-1 flex items-center gap-1.5 border-l border-border/40 pl-3"
+                  title={seedLocked ? 'Seed locked: Conjure Map keeps this seed and only changes with your other settings.' : 'Seed unlocked: Conjure Map draws a fresh random seed.'}
+                >
+                  <Switch id="seed-lock" aria-label="Lock seed" checked={seedLocked} onCheckedChange={setSeedLocked} />
+                  <Label htmlFor="seed-lock" className="cursor-pointer whitespace-nowrap font-serif text-xs text-muted-foreground">
+                    {seedLocked ? 'Seed locked' : 'Lock seed'}
+                  </Label>
+                </div>
               </div>
             )}
           </div>
