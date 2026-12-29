@@ -15,6 +15,8 @@ import {
   BOSS_DISPLAY_NAMES,
   WEIRD_WALL_DISPLAY_NAMES,
   wallName,
+  chestScoreTier,
+  evaluateGoalPath,
 } from '@/lib/generator';
 
 interface InfoPanelProps {
@@ -22,10 +24,8 @@ interface InfoPanelProps {
 }
 
 function ratingLabel(score: number): string {
-  if (score >= 17) return 'Brutal';
-  if (score >= 12) return 'Hard';
-  if (score >= 7) return 'Medium';
-  return 'Easy';
+  const tier = chestScoreTier(score);
+  return tier.charAt(0) + tier.slice(1).toLowerCase();
 }
 
 export default function InfoPanel({ map }: InfoPanelProps) {
@@ -118,17 +118,16 @@ export default function InfoPanel({ map }: InfoPanelProps) {
               <div className="space-y-2">
                 {goals.map((g) => {
                   const path = map.linePaths.get(g.key);
-                  if (!path) return null;
-                  const crossedHazards: { subtype: string; name: string }[] = [];
-                  for (const c of path) {
-                    const ck = `${c[0]},${c[1]}`;
-                    if (ck === startCellKey || ck === g.key) continue;
-                    const obj = map.objects.get(ck);
-                    if (obj?.category === 'HAZARD') crossedHazards.push({ subtype: obj.subtype, name: obj.name });
-                  }
-                  const hazardCategoryCounts = new Map<string, number>();
-                  for (const h of crossedHazards) hazardCategoryCounts.set(h.subtype, (hazardCategoryCounts.get(h.subtype) ?? 0) + 1);
-                  const isValid = path.length > 0 && [...hazardCategoryCounts.values()].every(n => n <= 1);
+                  if (!path || !startCellKey) return null;
+                  const { valid: isValid, crossedHazards } = evaluateGoalPath(
+                    path,
+                    parseKey(startCellKey),
+                    g.cell,
+                    map.objects,
+                    map.walls,
+                    map.height,
+                    map.weirdWalls,
+                  );
                   return (
                     <div key={g.key} className="text-xs bg-background/40 p-2 rounded border border-border/20">
                       <div className="flex justify-between items-center mb-1"><span className="font-semibold text-amber-500">{g.obj.name}</span>{isValid ? <span className="text-emerald-500">Valid</span> : <span className="text-destructive">Invalid</span>}</div>
