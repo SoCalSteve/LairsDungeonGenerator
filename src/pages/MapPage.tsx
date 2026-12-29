@@ -1,13 +1,15 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { generateMap, rerollPlacements, coord, wallName, parseKey, WEIRD_WALL_DISPLAY_NAMES } from '@/lib/generator';
 import type { GeneratedMap, RerollPlacementSelection } from '@/lib/generator';
-import MapGrid from '@/components/MapGrid';
+import MapGrid, { type CoordMode } from '@/components/MapGrid';
 import ControlsPanel from '@/components/ControlsPanel';
 import InfoPanel from '@/components/InfoPanel';
+import ReportMapDialog from '@/components/ReportMapDialog';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 
 function buildMapText(map: GeneratedMap): string {
   const objects = Array.from(map.objects.entries())
@@ -53,9 +55,11 @@ export default function MapPage() {
   const [map, setMap] = useState<GeneratedMap | null>(null);
   const [lastOptions, setLastOptions] = useState<any | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [rerollSelection, setRerollSelection] = useState<RerollPlacementSelection>({ chests: true });
+  const [rerollSelection, setRerollSelection] = useState<RerollPlacementSelection>({});
   const { toast } = useToast();
   const didGenerateInitialMap = useRef(false);
+  const [seedLocked, setSeedLocked] = useState(true);
+  const [coordMode, setCoordMode] = useState<CoordMode>('cell');
 
   const handleGenerate = useCallback((options: any) => {
     setIsGenerating(true);
@@ -113,8 +117,9 @@ export default function MapPage() {
 
   const conjureFreshMap = useCallback(() => {
     if (!lastOptions) return;
-    handleGenerate({ ...lastOptions, seed: null });
-  }, [lastOptions, handleGenerate]);
+    // Seed lock: keep the current map's seed instead of drawing a fresh one.
+    handleGenerate({ ...lastOptions, seed: seedLocked && map?.seed != null ? map.seed : null });
+  }, [lastOptions, handleGenerate, seedLocked, map]);
 
   useEffect(() => {
     // Generate the initial map once. Do not tie this to handleGenerate identity; in dev/HMR
@@ -147,6 +152,7 @@ export default function MapPage() {
     { key: 'monsters', label: 'Monsters' },
     { key: 'traps', label: 'Traps' },
   ];
+  const hasRerollSelection = rerollOptions.some(opt => Boolean(rerollSelection[opt.key]));
 
   return (
     <div className="min-h-[100dvh] w-full bg-background stone-texture flex flex-col items-center p-4 md:p-8 font-serif print:bg-white print:text-black">
@@ -154,27 +160,40 @@ export default function MapPage() {
         <div>
           <h1 className="text-3xl md:text-5xl font-bold tracking-wider text-primary" style={{ fontFamily: 'Cinzel, serif' }}>Lairs Map Generator</h1>
           <p className="text-muted-foreground mt-2 italic text-lg">Cartography for the brave and the doomed</p>
-          <p className="text-muted-foreground/70 mt-1 text-sm">Unofficial fan-made utility. Share the seed and selected options when reporting a map.</p>
+          <div className="mt-1 flex flex-wrap items-center justify-center gap-2 md:justify-start">
+            <p className="text-muted-foreground/70 text-sm">Unofficial fan-made utility.</p>
+            <ReportMapDialog map={map} lastOptions={lastOptions} seedLocked={seedLocked} coordMode={coordMode} />
+          </div>
         </div>
       </header>
 
       <div className="w-full max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         <div className="lg:col-span-8 flex justify-center lg:justify-start">
           <div className="w-full max-w-2xl">
-            {map ? <MapGrid map={map} isGenerating={isGenerating} /> : <div className="w-full aspect-square border-2 border-border/50 border-dashed rounded-lg flex items-center justify-center text-muted-foreground"><span className="animate-pulse">Preparing parchment...</span></div>}
+            {map ? <MapGrid map={map} isGenerating={isGenerating} coordMode={coordMode} /> : <div className="w-full aspect-square border-2 border-border/50 border-dashed rounded-lg flex items-center justify-center text-muted-foreground"><span className="animate-pulse">Preparing parchment...</span></div>}
             {map && (
               <div className="mt-3 flex items-center justify-center gap-2 rounded border border-border/30 bg-card/50 p-2 text-sm print:hidden">
                 <span className="text-muted-foreground">Seed:</span>
                 <span className="font-mono text-primary">{map.seed}</span>
                 <Button variant="outline" size="sm" onClick={copySeed}>Copy Seed</Button>
                 <Button variant="default" size="sm" onClick={conjureFreshMap} disabled={isGenerating}>Conjure Map</Button>
+                {/* Lock Seed sits beside the seed and Conjure Map so it's obvious why a locked seed repeats. */}
+                <div
+                  className="ml-1 flex items-center gap-1.5 border-l border-border/40 pl-3"
+                  title={seedLocked ? 'Seed locked: Conjure Map keeps this seed and only changes with your other settings.' : 'Seed unlocked: Conjure Map draws a fresh random seed.'}
+                >
+                  <Switch id="seed-lock" aria-label="Lock seed" checked={seedLocked} onCheckedChange={setSeedLocked} />
+                  <Label htmlFor="seed-lock" className="cursor-pointer whitespace-nowrap font-serif text-xs text-muted-foreground">
+                    {seedLocked ? 'Seed locked' : 'Lock seed'}
+                  </Label>
+                </div>
               </div>
             )}
           </div>
         </div>
 
         <div className="lg:col-span-4 flex flex-col gap-6 print:hidden">
-          <ControlsPanel onGenerate={handleGenerate} isGenerating={isGenerating} currentSeed={map?.seed} />
+          <ControlsPanel onGenerate={handleGenerate} isGenerating={isGenerating} currentSeed={map?.seed} seedLocked={seedLocked} onSeedLockedChange={setSeedLocked} coordMode={coordMode} onCoordModeChange={setCoordMode} />
           {map && (
             <div className="rounded border border-border/30 bg-card/50 p-3 space-y-3">
               <div className="font-serif text-primary">Reroll Placement</div>
@@ -186,7 +205,8 @@ export default function MapPage() {
                   </Label>
                 ))}
               </div>
-              <Button variant="outline" className="w-full" onClick={handleRerollSelected} disabled={isGenerating}>Reroll Selected Placements</Button>
+              <Button variant="outline" className="w-full" onClick={handleRerollSelected} disabled={isGenerating || !hasRerollSelection}>Reroll Selected Placements</Button>
+              {!hasRerollSelection && <p className="text-[11px] text-muted-foreground/70">Select at least one placement type to enable rerolling.</p>}
               <p className="text-[11px] text-muted-foreground/70">Keeps unchecked items fixed. Hazard types are preserved; only locations change.</p>
             </div>
           )}
