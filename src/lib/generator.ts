@@ -806,9 +806,12 @@ function findSecretDoorPlacement(
   regularWalls: Set<string>,
   height: number,
 ): { edge: string; required: Set<string> } | null {
+  // Secret Doors card: the enclosed area is 1 or 2 spaces, and "Anything is fair game to hide
+  // in the enclosed area, following normal placement rules", so a lone trap is allowed.
+  // ANY_FEATURE still requires at least one hidden feature, since an empty pocket hides nothing.
+  // The card does not require the space outside the door to be empty, so that is not required.
   const placement = findForcedPocketWeirdWallPlacement(rng, objects, regularWalls, height, {
-    contentRule: "GOAL_OR_MONSTER",
-    outsideMustBeEmpty: true,
+    contentRule: "ANY_FEATURE",
   });
   if (!placement) return null;
   replaceSetContents(regularWalls, placement.walls);
@@ -1001,7 +1004,7 @@ function placeWeirdWalls(
 
   if (selection === "SECRET") {
     const placement = findSecretDoorPlacement(rng, objects, regularWalls, height);
-    if (!placement) throw new Error("Could not place a Secret Door pocket containing a GOAL or MONSTER with an EMPTY outside entrance cell.");
+    if (!placement) throw new Error("Could not place a Secret Door enclosing 1 or 2 spaces that hide at least one feature.");
     weird.set(placement.edge, "SECRET");
   } else if (selection === "PORTCULLIS") {
     // Portcullises should meaningfully block larger routes, but do not use the Secret Door 1–2 cell pocket rule.
@@ -1186,12 +1189,12 @@ function weirdWallsAreMeaningful(objects: Map<string, MapObject>, walls: Set<str
       const aIn = startSide.has(cellKey(a));
       const bIn = startSide.has(cellKey(b));
       if (aIn === bIn) return false;
-      const outside = aIn ? a : b;
       const inside = aIn ? b : a;
-      if (objects.has(cellKey(outside))) return false;
       const pocket = componentFromWithClosedEdges(inside, walls, height, closed);
       if (!(pocket.size === 1 || pocket.size === 2)) return false;
-      if (!hasGoalOrMonster(objects, pocket)) return false;
+      // Match the Secret Doors card: any feature may be hidden, including a lone trap,
+      // and the space outside the door may be occupied.
+      if (!hasAnyFeature(objects, pocket)) return false;
       for (const k of pocket) if (objects.get(k)?.category === "START") return false;
     }
 
@@ -1291,6 +1294,8 @@ function placeTerrain(
 
 // ─── Scrounge values ──────────────────────────────────────────────────────────
 
+// House rule: a Secret Door (and other weird walls) is not counted as a Wall piece for scrounge Junk,
+// so only regular walls are counted here. Weird walls live in weirdWalls, not in this walls set.
 export function calculateScroungeValues(walls: Set<string>, height = STD_HEIGHT): Map<string, number> {
   const scrounge = new Map<string, number>();
   for (const cell of allCells(height)) scrounge.set(cellKey(cell), 0);
