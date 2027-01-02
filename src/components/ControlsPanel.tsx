@@ -24,11 +24,17 @@ import {
   CHALLENGE_TYPES,
   BOSS_DISPLAY_NAMES,
   TERRAIN_DISPLAY_NAMES,
+  TERRAIN_TYPES,
+  HAZARD_DIFFICULTY_TIERS,
+  isHazardSlotPreset,
+  mixPresetSlots,
   type ProgressionLevel,
   type MonsterType,
   type TrapType,
+  type TerrainType,
   type ChestDifficulty,
   type ChestSpread,
+  type FunLevel,
   type ChallengeSelection,
 } from '@/lib/generator';
 import type { CoordMode } from '@/components/MapGrid';
@@ -48,33 +54,40 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
   return a.every((value, index) => value === b[index]);
 }
 
-function shuffle<T>(items: readonly T[]): T[] {
-  const shuffled = [...items];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  return shuffled;
-}
+const PRESET_OPTIONS: { value: string; label: string }[] = [
+  { value: 'RANDOM', label: 'Random' },
+  { value: 'EASY', label: 'Easy (tier)' },
+  { value: 'MEDIUM', label: 'Medium (tier)' },
+  { value: 'HARD', label: 'Hard (tier)' },
+];
+
+const TIER_SHORT: Record<string, string> = {
+  EASY: 'Easy',
+  MEDIUM: 'Med',
+  HARD: 'Hard',
+};
 
 function normalizeHazardSelection<T extends string>(current: string[], available: readonly T[], count: number, uniqueRequired: boolean): string[] {
   const availableSet = new Set<string>(available as readonly string[]);
   const out: string[] = [];
+  const usedExplicit = new Set<string>();
 
   for (const value of current) {
-    if (!availableSet.has(value)) continue;
-    if (uniqueRequired && out.includes(value)) continue;
-    out.push(value);
+    if (isHazardSlotPreset(value)) {
+      out.push(value);
+    } else if (availableSet.has(value)) {
+      if (uniqueRequired && usedExplicit.has(value)) {
+        out.push('RANDOM');
+      } else {
+        out.push(value);
+        usedExplicit.add(value);
+      }
+    }
     if (out.length === count) break;
   }
 
-  const remaining = uniqueRequired
-    ? (available as readonly string[]).filter(item => !out.includes(item))
-    : [...available as readonly string[]];
-
-  for (const value of shuffle(remaining)) {
-    if (out.length >= count) break;
-    out.push(value);
+  while (out.length < count) {
+    out.push('RANDOM');
   }
 
   return out;
@@ -84,7 +97,6 @@ function optionListForDropdown<T extends string>(available: readonly T[], select
   if (!uniqueRequired) return [...available];
   return available.filter((item) => item === selected[index] || !selected.some((other, otherIndex) => otherIndex !== index && other === item));
 }
-
 
 function resolveHazardSelections(
   progression: ProgressionLevel,
@@ -131,6 +143,7 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
 
   const [chestDifficulty, setChestDifficulty] = useState<ChestDifficulty>('MEDIUM');
   const [chestSpread, setChestSpread] = useState<ChestSpread>('BALANCED');
+  const [funLevel, setFunLevel] = useState<FunLevel>('ANY');
   const [challengeType, setChallengeType] = useState<ChallengeSelection>('NONE');
   const [terrainEnabled, setTerrainEnabled] = useState(false);
   const [terrainTypes, setTerrainTypes] = useState<string[]>(['RANDOM', 'RANDOM', 'RANDOM']);
@@ -187,9 +200,17 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
     applySetupRules(progression, next, biggerDungeons);
   };
 
+  const terrainSlotCount = biggerDungeons ? 4 : 3;
+
   const handleBiggerDungeonsChange = (next: boolean) => {
     setBiggerDungeons(next);
     applySetupRules(progression, kickstarterEnabled, next);
+    const nextTerrainCount = next ? 4 : 3;
+    setTerrainTypes(prev => {
+      if (prev.length === nextTerrainCount) return prev;
+      if (prev.length > nextTerrainCount) return prev.slice(0, nextTerrainCount);
+      return [...prev, ...Array(nextTerrainCount - prev.length).fill('RANDOM')];
+    });
   };
 
 
@@ -204,12 +225,14 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
     }
 
     if (uniqueHazardsRequired) {
-      if (new Set(monsters).size < monsters.length) {
-        toast({ title: 'Invalid Settings', description: 'All selected monsters must be unique after Box 3 is opened.', variant: 'destructive' });
+      const explicitMonsters = monsters.filter(m => !isHazardSlotPreset(m));
+      const explicitTraps = traps.filter(t => !isHazardSlotPreset(t));
+      if (new Set(explicitMonsters).size < explicitMonsters.length) {
+        toast({ title: 'Invalid Settings', description: 'All specifically selected monsters must be unique after Box 3 is opened.', variant: 'destructive' });
         return;
       }
-      if (new Set(traps).size < traps.length) {
-        toast({ title: 'Invalid Settings', description: 'All selected traps must be unique after Box 3 is opened.', variant: 'destructive' });
+      if (new Set(explicitTraps).size < explicitTraps.length) {
+        toast({ title: 'Invalid Settings', description: 'All specifically selected traps must be unique after Box 3 is opened.', variant: 'destructive' });
         return;
       }
     }
@@ -229,6 +252,7 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
       kickstarterEnabled,
       chestDifficulty,
       chestSpread,
+      funLevel,
       challengeType,
       terrainEnabled,
       terrainTypes,
@@ -254,13 +278,28 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
       ) : (
         <div className="space-y-4">
           <div className="space-y-2">
-            <p className="text-[10px] text-muted-foreground/60">Monsters</p>
+            <div className="flex items-center justify-between">
+              <p className="text-[10px] text-muted-foreground/60">Monsters</p>
+              <button
+                type="button"
+                onClick={() => { hazardsFromFixedDefaults.current = false; setMonsters(mixPresetSlots(profile.monsterCount)); }}
+                className="rounded border border-border/40 bg-background/40 px-2 py-0.5 text-[10px] font-mono text-primary hover:bg-primary/10 transition-colors"
+                title="Set slots to a mix of Easy, Medium, and Hard monsters"
+              >
+                Mix
+              </button>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               {monsters.map((value, i) => (
                 <Select key={`monster-${i}`} value={value} onValueChange={(val) => { hazardsFromFixedDefaults.current = false; setMonsters(prev => normalizeHazardSelection(prev.map((p, idx) => idx === i ? val : p), availableMonsters, profile.monsterCount, uniqueHazardsRequired)); }}>
                   <SelectTrigger className="text-xs h-9"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {optionListForDropdown(availableMonsters, monsters, i, uniqueHazardsRequired).map(m => <SelectItem key={m} value={m} className="text-xs">{MONSTER_DISPLAY_NAMES[m as MonsterType]}</SelectItem>)}
+                    {PRESET_OPTIONS.map(p => <SelectItem key={p.value} value={p.value} className="text-xs font-mono">{p.label}</SelectItem>)}
+                    {optionListForDropdown(availableMonsters, monsters, i, uniqueHazardsRequired).map(m => (
+                      <SelectItem key={m} value={m} className="text-xs">
+                        {MONSTER_DISPLAY_NAMES[m as MonsterType]} ({TIER_SHORT[HAZARD_DIFFICULTY_TIERS.monsters[m]]})
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               ))}
@@ -268,13 +307,28 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
           </div>
 
           <div className="space-y-2">
-            <p className="text-[10px] text-muted-foreground/60">Traps</p>
+            <div className="flex items-center justify-between">
+              <p className="text-[10px] text-muted-foreground/60">Traps</p>
+              <button
+                type="button"
+                onClick={() => { hazardsFromFixedDefaults.current = false; setTraps(mixPresetSlots(profile.trapCount)); }}
+                className="rounded border border-border/40 bg-background/40 px-2 py-0.5 text-[10px] font-mono text-primary hover:bg-primary/10 transition-colors"
+                title="Set slots to a mix of Easy, Medium, and Hard traps"
+              >
+                Mix
+              </button>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               {traps.map((value, i) => (
                 <Select key={`trap-${i}`} value={value} onValueChange={(val) => { hazardsFromFixedDefaults.current = false; setTraps(prev => normalizeHazardSelection(prev.map((p, idx) => idx === i ? val : p), availableTraps, profile.trapCount, uniqueHazardsRequired)); }}>
                   <SelectTrigger className="text-xs h-9"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {optionListForDropdown(availableTraps, traps, i, uniqueHazardsRequired).map(t => <SelectItem key={t} value={t} className="text-xs">{TRAP_DISPLAY_NAMES[t as TrapType]}</SelectItem>)}
+                    {PRESET_OPTIONS.map(p => <SelectItem key={p.value} value={p.value} className="text-xs font-mono">{p.label}</SelectItem>)}
+                    {optionListForDropdown(availableTraps, traps, i, uniqueHazardsRequired).map(t => (
+                      <SelectItem key={t} value={t} className="text-xs">
+                        {TRAP_DISPLAY_NAMES[t as TrapType]} ({TIER_SHORT[HAZARD_DIFFICULTY_TIERS.traps[t]]})
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               ))}
@@ -446,6 +500,20 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
                 <p className="text-[11px] text-muted-foreground/60">Balanced keeps scores close. Swingy allows wider variation.</p>
               </div>
 
+              <div className="space-y-2">
+                <Label className="font-serif text-muted-foreground">Fun</Label>
+                <Select value={funLevel} onValueChange={(val) => setFunLevel(val as FunLevel)}>
+                  <SelectTrigger className="font-mono text-xs h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ANY" className="font-mono text-xs">Any</SelectItem>
+                    <SelectItem value="REWARDING" className="font-mono text-xs">Rewarding</SelectItem>
+                    <SelectItem value="BALANCED" className="font-mono text-xs">Balanced</SelectItem>
+                    <SelectItem value="CRUEL" className="font-mono text-xs">Cruel</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] text-muted-foreground/60">Separate from difficulty. Rewarding puts chests right behind hazards; Cruel favors empty-branch fake-outs.</p>
+              </div>
+
               {deeperUnlocked && (
                 <>
                   <div className="space-y-2">
@@ -463,13 +531,34 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <Label htmlFor="terrain" className="font-serif text-muted-foreground cursor-pointer">Terrain</Label>
-                      <Switch id="terrain" checked={terrainEnabled} onCheckedChange={setTerrainEnabled} />
+                      <div className="flex items-center gap-2">
+                        {terrainEnabled && (
+                          <button
+                            type="button"
+                            onClick={() => setTerrainTypes(mixPresetSlots(terrainSlotCount))}
+                            className="rounded border border-border/40 bg-background/40 px-2 py-0.5 text-[10px] font-mono text-primary hover:bg-primary/10 transition-colors"
+                            title="Set terrain slots to a mix of Easy, Medium, and Hard"
+                          >
+                            Mix
+                          </button>
+                        )}
+                        <Switch id="terrain" checked={terrainEnabled} onCheckedChange={setTerrainEnabled} />
+                      </div>
                     </div>
-                    {terrainEnabled && [0, 1, 2].map(i => (
-                      <Select key={i} value={terrainTypes[i]} onValueChange={(val) => setTerrainTypes(prev => prev.map((p, idx) => idx === i ? val : p))}>
+                    {terrainEnabled && Array.from({ length: terrainSlotCount }, (_, i) => i).map(i => (
+                      <Select key={i} value={terrainTypes[i] ?? 'RANDOM'} onValueChange={(val) => setTerrainTypes(prev => {
+                        const next = Array.from({ length: terrainSlotCount }, (_, idx) => prev[idx] ?? 'RANDOM');
+                        next[i] = val;
+                        return next;
+                      })}>
                         <SelectTrigger className="font-mono text-xs h-9"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {['RANDOM', 'CHASM', 'FLOOD', 'LAVA', 'MIST'].map(t => <SelectItem key={t} value={t} className="font-mono text-xs">{t === 'RANDOM' ? 'Random' : (TERRAIN_DISPLAY_NAMES as any)[t]}</SelectItem>)}
+                          {PRESET_OPTIONS.map(p => <SelectItem key={p.value} value={p.value} className="font-mono text-xs">{p.label}</SelectItem>)}
+                          {TERRAIN_TYPES.map((t: TerrainType) => (
+                            <SelectItem key={t} value={t} className="font-mono text-xs">
+                              {TERRAIN_DISPLAY_NAMES[t]} ({TIER_SHORT[HAZARD_DIFFICULTY_TIERS.terrain[t]]})
+                            </SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                     ))}

@@ -50,6 +50,75 @@ export interface MapObject {
 
 export type ChestDifficulty = "RANDOM" | "EASY" | "MEDIUM" | "HARD" | "BRUTAL";
 export type ChestSpread = "BALANCED" | "SWINGY";
+export type FunLevel = "ANY" | "REWARDING" | "BALANCED" | "CRUEL";
+export type HazardDifficultyTier = "EASY" | "MEDIUM" | "HARD";
+export type HazardSlotPreset = "RANDOM" | HazardDifficultyTier;
+
+/**
+ * Single editable difficulty-tier mapping for all Monsters, Traps, and Terrains.
+ * Derived from physical card targets/effects, Stage 2 simulator-measured costs, and terrain rules.
+ */
+export const HAZARD_DIFFICULTY_TIERS: {
+  monsters: Record<MonsterType, HazardDifficultyTier>;
+  traps: Record<TrapType, HazardDifficultyTier>;
+  terrain: Record<TerrainType, HazardDifficultyTier>;
+} = {
+  monsters: {
+    BLOB: "EASY",
+    BAT: "EASY",
+    MOB: "EASY",
+    TANGLETHORN: "EASY",
+    CARPET: "MEDIUM",
+    AUTOFLAIL: "MEDIUM",
+    GOLEM: "MEDIUM",
+    HOUND: "MEDIUM",
+    POT: "MEDIUM",
+    CACTI: "HARD",
+    SAW: "HARD",
+    GOB: "HARD",
+    HULK: "HARD",
+  },
+  traps: {
+    PIT: "EASY",
+    SNARE: "EASY",
+    SPORE: "EASY",
+    SWARM: "MEDIUM",
+    HOWL: "MEDIUM",
+    MAD: "MEDIUM",
+    BLINK: "HARD",
+    FLARE: "HARD",
+    WALLS: "HARD",
+    SIREN: "HARD",
+  },
+  terrain: {
+    MIST: "EASY",
+    LAVA: "MEDIUM",
+    CHASM: "MEDIUM",
+    FLOOD: "HARD",
+  },
+};
+
+export const HAZARD_SLOT_PRESETS: readonly HazardSlotPreset[] = ["RANDOM", "EASY", "MEDIUM", "HARD"] as const;
+
+export function isHazardSlotPreset(value: string): value is HazardSlotPreset {
+  return value === "RANDOM" || value === "EASY" || value === "MEDIUM" || value === "HARD";
+}
+
+export function mixPresetSlots(count: number): HazardSlotPreset[] {
+  if (count <= 1) return ["MEDIUM"];
+  if (count === 2) return ["EASY", "HARD"];
+  if (count === 3) return ["EASY", "MEDIUM", "HARD"];
+  return ["EASY", "MEDIUM", "MEDIUM", "HARD"];
+}
+
+export interface MapFunSummary {
+  requested: FunLevel;
+  achieved: Exclude<FunLevel, "ANY">;
+  score: number;
+  payoffs: number;
+  fakeouts: number;
+  explanation: string;
+}
 export type ChallengeSelection = "NONE" | "RANDOM" | ChallengeType;
 export type WeirdWallSelection = "NONE" | "SECRET" | "PORTCULLIS" | "GATE_KEY" | "RANDOM";
 export type WeirdWallType = "SECRET" | "PORTCULLIS" | "GATE" | "VEIL";
@@ -100,6 +169,8 @@ export interface GeneratedMap {
   chestSpread: ChestSpread;
   chestDifficultyScores: ChestDifficultyScore[];
   chestDifficultySummary: ChestDifficultySummary;
+  funLevel: FunLevel;
+  funSummary: MapFunSummary;
   blinkGuardedGoals: Map<string, string>;
 }
 
@@ -122,6 +193,7 @@ export interface GenerateOptions {
   bossMonster?: BossSelection | string;
   chestDifficulty?: ChestDifficulty;
   chestSpread?: ChestSpread;
+  funLevel?: FunLevel;
 }
 
 // ─── Box/Envelope Progression ─────────────────────────────────────────────────
@@ -363,6 +435,80 @@ function createRng(seed: number) {
     shuffle<T>(arr: T[]): T[] { for (let i = arr.length - 1; i > 0; i--) { const j = this.nextInt(i + 1); [arr[i], arr[j]] = [arr[j], arr[i]]; } return arr; },
     randInt(min: number, max: number): number { return min + this.nextInt(max - min + 1); },
   };
+}
+
+const TIER_FALLBACK_ORDER: Record<HazardDifficultyTier, HazardDifficultyTier[]> = {
+  EASY: ["EASY", "MEDIUM", "HARD"],
+  MEDIUM: ["MEDIUM", "EASY", "HARD"],
+  HARD: ["HARD", "MEDIUM", "EASY"],
+};
+
+/**
+ * Resolves per-slot hazard selections (specific IDs or RANDOM / EASY / MEDIUM / HARD presets)
+ * into concrete unlocked hazards, avoiding duplicates when required and falling back gracefully
+ * if a requested tier runs out of unused unlocked options.
+ */
+export function resolveHazardSlotSelections<T extends string>(
+  slots: readonly string[],
+  available: readonly T[],
+  tiers: Record<T, HazardDifficultyTier>,
+  count: number,
+  uniqueRequired: boolean,
+  rng: ReturnType<typeof createRng>,
+): T[] {
+  const availSet = new Set<string>(available);
+  const normalizedSlots: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const raw = (slots[i] ?? "RANDOM").toUpperCase();
+    normalizedSlots.push(raw);
+  }
+  const out: (T | null)[] = Array(count).fill(null);
+  const used = new Set<string>();
+
+  // Pass 1: lock in explicit specific picks first
+  for (let i = 0; i < count; i++) {
+    const s = normalizedSlots[i];
+    if (!isHazardSlotPreset(s) && availSet.has(s) && (!uniqueRequired || !used.has(s))) {
+      out[i] = s as T;
+      used.add(s);
+    }
+  }
+
+  // Pass 2: resolve EASY / MEDIUM / HARD presets with graceful adjacent-tier fallback
+  for (let i = 0; i < count; i++) {
+    if (out[i] !== null) continue;
+    const s = normalizedSlots[i];
+    if (s === "EASY" || s === "MEDIUM" || s === "HARD") {
+      let picked: T | null = null;
+      for (const tier of TIER_FALLBACK_ORDER[s]) {
+        const pool = available.filter(item => tiers[item] === tier && (!uniqueRequired || !used.has(item)));
+        if (pool.length > 0) {
+          picked = pool[rng.nextInt(pool.length)];
+          break;
+        }
+      }
+      if (!picked && available.length > 0) {
+        const pool = available.filter(item => !uniqueRequired || !used.has(item));
+        const fallback = pool.length > 0 ? pool : available;
+        picked = fallback[rng.nextInt(fallback.length)];
+      }
+      if (picked) { out[i] = picked; used.add(picked); }
+    }
+  }
+
+  // Pass 3: resolve remaining RANDOM / fallback slots
+  for (let i = 0; i < count; i++) {
+    if (out[i] !== null) continue;
+    const pool = available.filter(item => !uniqueRequired || !used.has(item));
+    const fallback = pool.length > 0 ? pool : available;
+    if (fallback.length > 0) {
+      const picked = fallback[rng.nextInt(fallback.length)];
+      out[i] = picked;
+      used.add(picked);
+    }
+  }
+
+  return out.filter((x): x is T => x !== null);
 }
 
 // ─── Object placement ─────────────────────────────────────────────────────────
@@ -1322,9 +1468,16 @@ function placeTerrain(
   const terrainToPlace: string[] = [];
   if (bossMonster === "BKING") terrainToPlace.push("SLIME", "SLIME");
   if (terrainEnabled) {
-    const slots = terrainSelections.length ? terrainSelections.slice(0, 3) : ["RANDOM", "RANDOM", "RANDOM"];
-    const normalCount = bossMonster === "BKING" ? 1 : 3;
-    for (let i = 0; i < normalCount; i++) terrainToPlace.push(normalizeTerrainSelection(slots[i] ?? "RANDOM", rng));
+    const normalCount = bossMonster === "BKING" ? 1 : (height === DEEP_HEIGHT ? 4 : 3);
+    const resolvedTerrain = resolveHazardSlotSelections<TerrainType>(
+      terrainSelections.length ? terrainSelections : Array(normalCount).fill("RANDOM"),
+      TERRAIN_TYPES,
+      HAZARD_DIFFICULTY_TIERS.terrain,
+      normalCount,
+      false,
+      rng,
+    );
+    for (const t of resolvedTerrain) terrainToPlace.push(t);
   }
 
   const blobKingCell = getCellsBySpecificType(objects, "BKING")[0];
@@ -1937,7 +2090,7 @@ export function calculateChestDifficultyScores(objects: Map<string, MapObject>, 
     let closerCount = 0;
     for (const d of distFromStart.values()) if (d < distance) closerCount++;
     const closerFrac = closerCount / totalCells;
-    const depthScore = closerFrac * 4.0 + Math.min(distance / scale, 12) * 0.25 + Math.min(turns, 6) * 0.12;
+    const depthScore = closerFrac * 2.4 + Math.min(distance / scale, 11) * 0.14 + Math.min(turns, 6) * 0.12;
 
     // Part 2: Off-artery detour & alcove hiddenness (discounts main-route freebies)
     const artery = new Set<string>();
@@ -1966,9 +2119,9 @@ export function calculateChestDifficultyScores(objects: Map<string, MapObject>, 
       }
     }
     const blockedSides = countBlockedSides(cell, walls, height);
-    const alcoveScore = blockedSides >= 3 ? 1.1 : blockedSides === 2 ? 0.3 : 0;
+    const alcoveScore = blockedSides >= 3 ? 1.35 : blockedSides === 2 ? 0.35 : 0;
     const alcoveLabel = blockedSides >= 3 ? "dead-end" : blockedSides === 2 ? "corner" : "open";
-    const branchScore = Math.min(offArtery, 6) * 0.55 + alcoveScore;
+    const branchScore = Math.min(offArtery, 6) * 0.65 + alcoveScore;
 
     // Part 3: Own-branch mandatory hazards (shared start bottlenecks heavily discounted; avoidable side guards ignored)
     const doms = goalHazardDoms.get(key) ?? [];
@@ -1978,7 +2131,7 @@ export function calculateChestDifficultyScores(objects: Map<string, MapObject>, 
       const sh = domShareCount.get(dk) ?? 1;
       const shareMult = sh === 1 ? 1.0 : sh === 2 ? 0.45 : 0.1;
       const hk = cellHazardKind(parseKey(dk), objects, startKey, key);
-      const baseW = hk === "MONSTER" ? 2.6 : hk === "TRAP" ? 1.9 : 1.2;
+      const baseW = hk === "MONSTER" ? 3.0 : hk === "TRAP" ? 2.2 : 1.3;
       hazardScore += baseW * shareMult;
       if (sh <= 2) {
         if (hk === "MONSTER") ownMon++;
@@ -1998,7 +2151,7 @@ export function calculateChestDifficultyScores(objects: Map<string, MapObject>, 
         const k = cellHazardKind(c, objects, startKey, key);
         return k === "MONSTER" || k === "TRAP";
       });
-      hazardScore += mustCrossCombat ? 1.6 : 0.9;
+      hazardScore += mustCrossCombat ? 1.9 : 1.0;
       forcedChoiceLabel = mustCrossCombat ? "forced hazard choice" : "forced terrain";
     } else if (canBypassAll) {
       const { steps: minHazardSteps } = minHazardPathStats(start, cell, objects, walls, height, weirdWalls);
@@ -2048,18 +2201,41 @@ function chestScoreStats(scores: ChestDifficultyScore[]) {
   return { average, easiest, hardest, spread: hardest - easiest };
 }
 const CHEST_DIFFICULTY_RANK: Record<ChestDifficulty, number> = { RANDOM: 0, EASY: 1, MEDIUM: 2, HARD: 3, BRUTAL: 4 };
-export const CHEST_SCORE_RANGES: Record<Exclude<ChestDifficulty, "RANDOM">, { min: number; max: number }> = {
-  EASY: { min: 0, max: 3.8 },
-  MEDIUM: { min: 3.8, max: 5.6 },
-  HARD: { min: 5.6, max: 7.2 },
-  BRUTAL: { min: 7.2, max: Infinity },
+export const CHEST_SCORE_RANGES_6X6: Record<Exclude<ChestDifficulty, "RANDOM">, { min: number; max: number }> = {
+  EASY: { min: 0, max: 3.2 },
+  MEDIUM: { min: 3.2, max: 4.9 },
+  HARD: { min: 4.9, max: 6.5 },
+  BRUTAL: { min: 6.5, max: Infinity },
 };
-const CHEST_EASIEST_FLOORS: Record<Exclude<ChestDifficulty, "RANDOM">, number> = {
+export const CHEST_SCORE_RANGES_6X8: Record<Exclude<ChestDifficulty, "RANDOM">, { min: number; max: number }> = {
+  EASY: { min: 0, max: 2.9 },
+  MEDIUM: { min: 2.9, max: 4.2 },
+  HARD: { min: 4.2, max: 5.6 },
+  BRUTAL: { min: 5.6, max: Infinity },
+};
+// Backward-compatible default alias (6x6)
+export const CHEST_SCORE_RANGES = CHEST_SCORE_RANGES_6X6;
+
+export function getChestScoreRanges(biggerDungeons = false) {
+  return biggerDungeons ? CHEST_SCORE_RANGES_6X8 : CHEST_SCORE_RANGES_6X6;
+}
+
+const CHEST_EASIEST_FLOORS_6X6: Record<Exclude<ChestDifficulty, "RANDOM">, number> = {
   EASY: 0,
-  MEDIUM: 1.5,
-  HARD: 3.0,
-  BRUTAL: 4.2,
+  MEDIUM: 1.0,
+  HARD: 2.5,
+  BRUTAL: 3.7,
 };
+const CHEST_EASIEST_FLOORS_6X8: Record<Exclude<ChestDifficulty, "RANDOM">, number> = {
+  EASY: 0,
+  MEDIUM: 0.9,
+  HARD: 1.9,
+  BRUTAL: 3.2,
+};
+function getChestEasiestFloors(biggerDungeons = false) {
+  return biggerDungeons ? CHEST_EASIEST_FLOORS_6X8 : CHEST_EASIEST_FLOORS_6X6;
+}
+
 const CHEST_SPREAD_LIMITS: Record<Exclude<ChestDifficulty, "RANDOM">, Record<ChestSpread, number>> = {
   EASY: { BALANCED: 3.0, SWINGY: 6.5 },
   MEDIUM: { BALANCED: 3.5, SWINGY: 8.5 },
@@ -2067,67 +2243,187 @@ const CHEST_SPREAD_LIMITS: Record<Exclude<ChestDifficulty, "RANDOM">, Record<Che
   BRUTAL: { BALANCED: 4.5, SWINGY: 12.0 },
 };
 
-export function chestScoreTier(score: number): Exclude<ChestDifficulty, "RANDOM"> {
-  if (score >= CHEST_SCORE_RANGES.BRUTAL.min) return "BRUTAL";
-  if (score >= CHEST_SCORE_RANGES.HARD.min) return "HARD";
-  if (score >= CHEST_SCORE_RANGES.MEDIUM.min) return "MEDIUM";
+export function chestScoreTier(score: number, biggerDungeons = false): Exclude<ChestDifficulty, "RANDOM"> {
+  const ranges = getChestScoreRanges(biggerDungeons);
+  if (score >= ranges.BRUTAL.min) return "BRUTAL";
+  if (score >= ranges.HARD.min) return "HARD";
+  if (score >= ranges.MEDIUM.min) return "MEDIUM";
   return "EASY";
 }
 
-function scoreRangeCenter(difficulty: Exclude<ChestDifficulty, "RANDOM">): number {
-  const r = CHEST_SCORE_RANGES[difficulty];
-  return Number.isFinite(r.max) ? (r.min + r.max) / 2 : r.min + 1.5;
+function scoreRangeCenter(difficulty: Exclude<ChestDifficulty, "RANDOM">, biggerDungeons = false): number {
+  const r = getChestScoreRanges(biggerDungeons)[difficulty];
+  return Number.isFinite(r.max) ? (r.min + r.max) / 2 : r.min + 1.3;
 }
-function chestScoresMatchDifficulty(scores: ChestDifficultyScore[], difficulty: Exclude<ChestDifficulty, "RANDOM">, spreadMode: ChestSpread, startGauntlet = false): boolean {
+function chestScoresMatchDifficulty(scores: ChestDifficultyScore[], difficulty: Exclude<ChestDifficulty, "RANDOM">, spreadMode: ChestSpread, startGauntlet = false, biggerDungeons = false): boolean {
   if (startGauntlet) return false;
   const { average, easiest, spread } = chestScoreStats(scores);
   if (!Number.isFinite(average)) return false;
-  const range = CHEST_SCORE_RANGES[difficulty];
+  const range = getChestScoreRanges(biggerDungeons)[difficulty];
+  const floors = getChestEasiestFloors(biggerDungeons);
   if (spread > CHEST_SPREAD_LIMITS[difficulty][spreadMode]) return false;
   if (spreadMode === "SWINGY" && spread < 3.0) return false;
   if (average < range.min || average >= range.max) return false;
-  return easiest >= CHEST_EASIEST_FLOORS[difficulty];
+  return easiest >= floors[difficulty];
 }
-function achievedChestDifficulty(scores: ChestDifficultyScore[], spreadMode: ChestSpread): Exclude<ChestDifficulty, "RANDOM"> {
-  if (chestScoresMatchDifficulty(scores, "BRUTAL", spreadMode)) return "BRUTAL";
-  if (chestScoresMatchDifficulty(scores, "HARD", spreadMode)) return "HARD";
-  if (chestScoresMatchDifficulty(scores, "MEDIUM", spreadMode)) return "MEDIUM";
-  if (chestScoresMatchDifficulty(scores, "EASY", spreadMode)) return "EASY";
+function achievedChestDifficulty(scores: ChestDifficultyScore[], spreadMode: ChestSpread, biggerDungeons = false): Exclude<ChestDifficulty, "RANDOM"> {
+  if (chestScoresMatchDifficulty(scores, "BRUTAL", spreadMode, false, biggerDungeons)) return "BRUTAL";
+  if (chestScoresMatchDifficulty(scores, "HARD", spreadMode, false, biggerDungeons)) return "HARD";
+  if (chestScoresMatchDifficulty(scores, "MEDIUM", spreadMode, false, biggerDungeons)) return "MEDIUM";
+  if (chestScoresMatchDifficulty(scores, "EASY", spreadMode, false, biggerDungeons)) return "EASY";
   const { average, easiest } = chestScoreStats(scores);
   if (!Number.isFinite(average)) return "EASY";
-  if (average >= CHEST_SCORE_RANGES.BRUTAL.min && easiest >= CHEST_EASIEST_FLOORS.BRUTAL) return "BRUTAL";
-  if (average >= CHEST_SCORE_RANGES.HARD.min && easiest >= CHEST_EASIEST_FLOORS.HARD) return "HARD";
-  if (average >= CHEST_SCORE_RANGES.MEDIUM.min && easiest >= CHEST_EASIEST_FLOORS.MEDIUM) return "MEDIUM";
-  return chestScoreTier(average);
+  const ranges = getChestScoreRanges(biggerDungeons);
+  const floors = getChestEasiestFloors(biggerDungeons);
+  if (average >= ranges.BRUTAL.min && easiest >= floors.BRUTAL) return "BRUTAL";
+  if (average >= ranges.HARD.min && easiest >= floors.HARD) return "HARD";
+  if (average >= ranges.MEDIUM.min && easiest >= floors.MEDIUM) return "MEDIUM";
+  return chestScoreTier(average, biggerDungeons);
 }
-function candidateChestFitScore(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread, startGauntlet = false): number {
+function candidateChestFitScore(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread, startGauntlet = false, biggerDungeons = false): number {
   const { average, easiest, spread } = chestScoreStats(scores);
   if (!Number.isFinite(average)) return -Infinity;
   if (requested === "RANDOM") return 0;
-  const target = scoreRangeCenter(requested);
+  const target = scoreRangeCenter(requested, biggerDungeons);
   const spreadLimit = CHEST_SPREAD_LIMITS[requested][spreadMode];
-  const closenessPenalty = Math.abs(average - target) * 4;
+  const closenessPenalty = Math.abs(average - target) * 4.5;
   const spreadPenalty = Math.max(0, spread - spreadLimit) * 5
     + (spreadMode === "BALANCED" ? spread * 0.9 : Math.max(0, 3.5 - spread) * 3.0 - Math.min(spread, spreadLimit) * 0.4);
-  const achievedRank = CHEST_DIFFICULTY_RANK[achievedChestDifficulty(scores, spreadMode)];
+  const achievedRank = CHEST_DIFFICULTY_RANK[achievedChestDifficulty(scores, spreadMode, biggerDungeons)];
   const requestedRank = CHEST_DIFFICULTY_RANK[requested];
   const rankPenalty = Math.abs(achievedRank - requestedRank) * 15;
-  const exactBonus = chestScoresMatchDifficulty(scores, requested, spreadMode, startGauntlet) ? 20 : 0;
+  const exactBonus = chestScoresMatchDifficulty(scores, requested, spreadMode, startGauntlet, biggerDungeons) ? 20 : 0;
   const gauntletPenalty = startGauntlet ? 120 : 0;
   return 150 + exactBonus - closenessPenalty - spreadPenalty - rankPenalty - gauntletPenalty + easiest * 0.25;
 }
-function chestDifficultySummary(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread): ChestDifficultySummary {
+function chestDifficultySummary(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread, biggerDungeons = false): ChestDifficultySummary {
   const { average, easiest, hardest, spread } = chestScoreStats(scores);
-  const achieved = requested === "RANDOM" ? "RANDOM" : achievedChestDifficulty(scores, spreadMode);
+  const achieved = requested === "RANDOM" ? "RANDOM" : achievedChestDifficulty(scores, spreadMode, biggerDungeons);
   const downgraded = requested !== "RANDOM" && CHEST_DIFFICULTY_RANK[achieved] < CHEST_DIFFICULTY_RANK[requested];
   const notice = downgraded ? `Requested ${requested}, but only ${achieved} chest placement could be satisfied within the generation limit. The map was downgraded.` : null;
   return { requested, achieved, average, easiest, hardest, spread, downgraded, notice };
 }
 
-function buildGeneratedMap(objects: Map<string, MapObject>, walls: Set<string>, weirdWalls: Map<string, WeirdWallType>, linePaths: Map<string, Cell[]>, attempts: number, seed: number | null, height: number, progressionLevel: ProgressionLevel, requestedChestDifficulty: ChestDifficulty, chestSpread: ChestSpread, kickstarterEnabled: boolean, challengeType: ChallengeSelection, terrainEnabled: boolean, terrainTypes: string[], weirdWallsSelection: WeirdWallSelection, bossMonster: BossSelection, biggerDungeons: boolean): GeneratedMap {
+// ─── Fun Scoring (Rewarding vs. Cruel, separate from difficulty) ──────────────
+
+export function funScoreTier(score: number): Exclude<FunLevel, "ANY"> {
+  if (score >= 6.5) return "REWARDING";
+  if (score >= 3.5) return "BALANCED";
+  return "CRUEL";
+}
+
+export function calculateMapFunScore(
+  objects: Map<string, MapObject>,
+  walls: Set<string>,
+  height: number,
+  requested: FunLevel = "ANY",
+): MapFunSummary {
+  const start = getStartCell(objects);
+  const startKey = cellKey(start);
+  const N = WIDTH * height;
+  const idx = (c: Cell) => c[1] * WIDTH + c[0];
+  const adj: number[][] = Array.from({ length: N }, () => []);
+  for (let y = 0; y < height; y++) for (let x = 0; x < WIDTH; x++) {
+    const c: Cell = [x, y];
+    const ci = idx(c);
+    for (const n of orthogonalNeighbors(c, height)) {
+      if (!wallExistsBetween(c, n, walls)) adj[ci].push(idx(n));
+    }
+  }
+  const bfs = (src: number, blocked = -1) => {
+    const dist = new Int16Array(N).fill(-1);
+    const prev = new Int16Array(N).fill(-1);
+    if (src === blocked) return { dist, prev };
+    dist[src] = 0;
+    const q = [src];
+    for (let h = 0; h < q.length; h++) {
+      const u = q[h];
+      for (const v of adj[u]) {
+        if (v === blocked || dist[v] >= 0) continue;
+        dist[v] = dist[u] + 1; prev[v] = u; q.push(v);
+      }
+    }
+    return { dist, prev };
+  };
+
+  const startIdx = idx(start);
+  const fromStart = bfs(startIdx);
+  const chestIdxs: number[] = [];
+  let exitIdx = -1;
+  const hazardList: { ci: number; isTrap: boolean }[] = [];
+  for (const [k, obj] of objects) {
+    const ci = idx(parseKey(k));
+    if (obj.subtype === "TREASURE") chestIdxs.push(ci);
+    else if (obj.subtype === "EXIT") exitIdx = ci;
+    else if (obj.subtype === "MONSTER") hazardList.push({ ci, isTrap: false });
+    else if (obj.subtype === "TRAP") hazardList.push({ ci, isTrap: true });
+  }
+  const chestSet = new Set(chestIdxs);
+  const chestPaths = new Map<number, Set<number>>();
+  for (const ch of chestIdxs) {
+    const s = new Set<number>();
+    let cur = ch;
+    while (cur >= 0) { s.add(cur); cur = fromStart.prev[cur]; }
+    chestPaths.set(ch, s);
+  }
+
+  let raw = 0;
+  let payoffs = 0;
+  let fakeouts = 0;
+  for (const { ci: h, isTrap } of hazardList) {
+    const withoutH = bfs(startIdx, h).dist;
+    const fromH = bfs(h).dist;
+    let behindCells = 0, behindChestClose = false, behindChestFar = false, behindExit = false;
+    for (let x = 0; x < N; x++) {
+      if (x === h || withoutH[x] >= 0) continue;
+      behindCells++;
+      if (chestSet.has(x)) {
+        if (fromH[x] <= 2) behindChestClose = true;
+        else behindChestFar = true;
+      }
+      if (x === exitIdx && fromH[x] <= 3) behindExit = true;
+    }
+    let onPathChestClose = false;
+    for (const ch of chestIdxs) {
+      if (chestPaths.get(ch)!.has(h) && fromH[ch] <= 2) onPathChestClose = true;
+    }
+    if (behindChestClose || onPathChestClose) {
+      raw += 2.2;
+      payoffs++;
+    } else if (behindChestFar) {
+      raw += 1.0;
+      payoffs++;
+    } else if (behindExit) {
+      raw += 0.6;
+    } else if (behindCells > 0 || adj[h].length <= 1) {
+      raw -= isTrap ? 1.8 : 1.4;
+      fakeouts++;
+    }
+  }
+  void startKey;
+  const score = Math.max(0, Math.min(10, Number((5.5 + raw).toFixed(2))));
+  const achieved = funScoreTier(score);
+  const explanation = `${payoffs} hazard ${payoffs === 1 ? "payoff" : "payoffs"} (chest behind hazard) · ${fakeouts} empty-branch ${fakeouts === 1 ? "fake-out" : "fake-outs"}`;
+  return { requested, achieved, score, payoffs, fakeouts, explanation };
+}
+
+function funMatchesLevel(fun: MapFunSummary, level: FunLevel): boolean {
+  if (level === "ANY") return true;
+  return fun.achieved === level;
+}
+
+function candidateFunFitScore(fun: MapFunSummary, level: FunLevel): number {
+  if (level === "ANY") return 0;
+  const target = level === "REWARDING" ? 8.0 : level === "BALANCED" ? 5.0 : 2.0;
+  const exact = fun.achieved === level ? 14 : 0;
+  return exact - Math.abs(fun.score - target) * 3.0;
+}
+
+function buildGeneratedMap(objects: Map<string, MapObject>, walls: Set<string>, weirdWalls: Map<string, WeirdWallType>, linePaths: Map<string, Cell[]>, attempts: number, seed: number | null, height: number, progressionLevel: ProgressionLevel, requestedChestDifficulty: ChestDifficulty, chestSpread: ChestSpread, kickstarterEnabled: boolean, challengeType: ChallengeSelection, terrainEnabled: boolean, terrainTypes: string[], weirdWallsSelection: WeirdWallSelection, bossMonster: BossSelection, biggerDungeons: boolean, funLevel: FunLevel = "ANY"): GeneratedMap {
   const chestDifficultyScores = calculateChestDifficultyScores(objects, walls, height, weirdWalls);
-  const summary = chestDifficultySummary(chestDifficultyScores, requestedChestDifficulty, chestSpread);
-  return { objects, walls, weirdWalls, linePaths, attempts, seed, height, progressionLevel, kickstarterEnabled, challengeType, terrainEnabled, terrainTypes, weirdWallsSelection, bossMonster, biggerDungeons, chestDifficulty: summary.achieved, requestedChestDifficulty, chestSpread, chestDifficultyScores, chestDifficultySummary: summary, blinkGuardedGoals: getBlinkGuardedGoals(objects, walls, height, weirdWalls) };
+  const summary = chestDifficultySummary(chestDifficultyScores, requestedChestDifficulty, chestSpread, biggerDungeons);
+  const funSummary = calculateMapFunScore(objects, walls, height, funLevel);
+  return { objects, walls, weirdWalls, linePaths, attempts, seed, height, progressionLevel, kickstarterEnabled, challengeType, terrainEnabled, terrainTypes, weirdWallsSelection, bossMonster, biggerDungeons, chestDifficulty: summary.achieved, requestedChestDifficulty, chestSpread, chestDifficultyScores, chestDifficultySummary: summary, funLevel, funSummary, blinkGuardedGoals: getBlinkGuardedGoals(objects, walls, height, weirdWalls) };
 }
 
 // ─── Validation ───────────────────────────────────────────────────────────────
@@ -2187,6 +2483,7 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
     maxAttempts = 50_000,
     chestDifficulty = "MEDIUM",
     chestSpread = "BALANCED",
+    funLevel = "ANY",
     terrainEnabled = false,
     terrainTypes = ["RANDOM", "RANDOM", "RANDOM"],
     weirdWalls = "NONE",
@@ -2198,13 +2495,16 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
   const allowAdjacentGoals = chestDifficulty === "EASY";
 
   if (exactWalls !== null && !(minWalls <= exactWalls && exactWalls <= maxWalls)) throw new Error(`exactWalls must be between ${minWalls} and ${maxWalls}.`);
-  if (isProgressionAtLeast(progressionLevel, "3")) {
-    if (new Set(monsterTypes).size !== monsterTypes.length) throw new Error("Box 3+ requires all selected monsters to be unique.");
-    if (new Set(trapTypes).size !== trapTypes.length) throw new Error("Box 3+ requires all selected traps to be unique.");
-  }
   const unlocked = getUnlockedHazards(progressionLevel, kickstarterEnabled);
-  for (const monster of monsterTypes) if (!unlocked.monsters.includes(monster as MonsterType)) throw new Error(`${monster} is not unlocked at ${progressionLabel(progressionLevel)}.`);
-  for (const trap of trapTypes) if (!unlocked.traps.includes(trap as TrapType)) throw new Error(`${trap} is not unlocked at ${progressionLabel(progressionLevel)}.`);
+  const uniqueRequired = isProgressionAtLeast(progressionLevel, "3");
+  const explicitMonsters = monsterTypes.filter(m => !isHazardSlotPreset(m.toUpperCase()));
+  const explicitTraps = trapTypes.filter(t => !isHazardSlotPreset(t.toUpperCase()));
+  if (uniqueRequired) {
+    if (new Set(explicitMonsters).size !== explicitMonsters.length) throw new Error("Box 3+ requires all selected monsters to be unique.");
+    if (new Set(explicitTraps).size !== explicitTraps.length) throw new Error("Box 3+ requires all selected traps to be unique.");
+  }
+  for (const monster of explicitMonsters) if (!unlocked.monsters.includes(monster as MonsterType)) throw new Error(`${monster} is not unlocked at ${progressionLabel(progressionLevel)}.`);
+  for (const trap of explicitTraps) if (!unlocked.traps.includes(trap as TrapType)) throw new Error(`${trap} is not unlocked at ${progressionLabel(progressionLevel)}.`);
   if (!isProgressionAtLeast(progressionLevel, "DEEPER")) {
     if (challengeType !== "NONE") throw new Error("Challenges require Deeper.");
     if (terrainEnabled) throw new Error("Terrain requires Deeper.");
@@ -2216,6 +2516,8 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
 
   const resolvedSeed = seed ?? Math.floor(Math.random() * 2 ** 32);
   const rng = createRng(resolvedSeed);
+  const resolvedMonsters: string[] = resolveHazardSlotSelections<MonsterType>(monsterTypes, unlocked.monsters, HAZARD_DIFFICULTY_TIERS.monsters, profile.monsterCount, uniqueRequired, rng);
+  const resolvedTraps: string[] = resolveHazardSlotSelections<TrapType>(trapTypes, unlocked.traps, HAZARD_DIFFICULTY_TIERS.traps, profile.trapCount, uniqueRequired, rng);
   // "Random" picks one Weird Wall type once per map from the seed, so the same seed reproduces it.
   const weirdChoices: WeirdWallSelection[] = ["SECRET", "PORTCULLIS", "GATE_KEY"];
   const weirdSelection: WeirdWallSelection = requestedWeirdSelection === "RANDOM"
@@ -2224,29 +2526,33 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
   let bestValid: GeneratedMap | null = null;
   let bestFit = -Infinity;
   let validCandidates = 0;
-  const desiredValidCandidates = chestDifficulty === "BRUTAL" ? 260 : chestDifficulty === "RANDOM" ? 1 : 160;
+  const needsSearch = chestDifficulty !== "RANDOM" || funLevel !== "ANY";
+  const desiredValidCandidates = chestDifficulty === "BRUTAL" ? 260 : needsSearch ? 180 : 1;
   const minCandidatesBeforeStop = chestDifficulty === "BRUTAL" ? 30 : 20;
   const effectiveMinWalls = exactWalls ?? minWalls;
   const effectiveMaxWalls = exactWalls ?? maxWalls;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const { objects, resolvedBoss } = placeBaseObjects(rng, monsterTypes, trapTypes, height, profile.chestCount, challengeType, bossSelection, kickstarterEnabled);
+      const { objects, resolvedBoss } = placeBaseObjects(rng, resolvedMonsters, resolvedTraps, height, profile.chestCount, challengeType, bossSelection, kickstarterEnabled);
       const wallCount = exactWalls ?? rng.randInt(minWalls, maxWalls);
       const regularWalls = placeWalls(rng, objects, wallCount, height);
       const weirdWallMap = placeWeirdWalls(rng, weirdSelection, objects, regularWalls, height, chestDifficulty, chooseSecretDoorPocketPreference(resolvedSeed));
       placeTerrain(rng, objects, regularWalls, weirdWallMap, height, terrainEnabled, terrainTypes, resolvedBoss);
 
-      const { valid, linePaths } = validateMap(objects, regularWalls, monsterTypes, trapTypes, effectiveMinWalls, effectiveMaxWalls, height, profile.chestCount, weirdWallMap, allowAdjacentGoals);
+      const { valid, linePaths } = validateMap(objects, regularWalls, resolvedMonsters, resolvedTraps, effectiveMinWalls, effectiveMaxWalls, height, profile.chestCount, weirdWallMap, allowAdjacentGoals);
       if (!valid) continue;
-      const candidate = buildGeneratedMap(objects, regularWalls, weirdWallMap, linePaths, attempt, resolvedSeed, height, progressionLevel, chestDifficulty, chestSpread, kickstarterEnabled, challengeType, terrainEnabled, terrainTypes, weirdSelection, resolvedBoss, biggerDungeons);
+      const candidate = buildGeneratedMap(objects, regularWalls, weirdWallMap, linePaths, attempt, resolvedSeed, height, progressionLevel, chestDifficulty, chestSpread, kickstarterEnabled, challengeType, terrainEnabled, terrainTypes, weirdSelection, resolvedBoss, biggerDungeons, funLevel);
       validCandidates++;
-      if (chestDifficulty === "RANDOM") return candidate;
+      if (!needsSearch) return candidate;
       const gauntlet = hasStartGauntlet(objects, regularWalls, height, weirdWallMap);
-      const fit = candidateChestFitScore(candidate.chestDifficultyScores, chestDifficulty, chestSpread, gauntlet)
+      const fit = candidateChestFitScore(candidate.chestDifficultyScores, chestDifficulty, chestSpread, gauntlet, biggerDungeons)
+        + candidateFunFitScore(candidate.funSummary, funLevel)
         + (weirdSelection === "GATE_KEY" ? gateKeyFitScore(objects, regularWalls, height, weirdWallMap, chestDifficulty) : 0);
       if (fit > bestFit) { bestFit = fit; bestValid = candidate; }
-      if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, chestDifficulty, chestSpread, gauntlet) && validCandidates >= minCandidatesBeforeStop) {
+      const diffOk = chestDifficulty === "RANDOM" ? !gauntlet : chestScoresMatchDifficulty(candidate.chestDifficultyScores, chestDifficulty, chestSpread, gauntlet, biggerDungeons);
+      const funOk = funMatchesLevel(candidate.funSummary, funLevel);
+      if (diffOk && funOk && validCandidates >= minCandidatesBeforeStop) {
         return bestValid ?? candidate;
       }
       if (validCandidates >= desiredValidCandidates) break;
@@ -2281,12 +2587,12 @@ export function rerollChestsOnly(current: GeneratedMap, options: Partial<Generat
     }
     const { valid, linePaths } = validateMap(objects, current.walls, monsterTypes, trapTypes, current.walls.size, current.walls.size, current.height, chestCount, current.weirdWalls ?? new Map(), requestedChestDifficulty === "EASY");
     if (!valid) continue;
-    const candidate = buildGeneratedMap(objects, current.walls, current.weirdWalls ?? new Map(), linePaths, attempt, seed, current.height, current.progressionLevel, requestedChestDifficulty, chestSpread, current.kickstarterEnabled, current.challengeType, current.terrainEnabled, current.terrainTypes, current.weirdWallsSelection, current.bossMonster, current.biggerDungeons);
+    const candidate = buildGeneratedMap(objects, current.walls, current.weirdWalls ?? new Map(), linePaths, attempt, seed, current.height, current.progressionLevel, requestedChestDifficulty, chestSpread, current.kickstarterEnabled, current.challengeType, current.terrainEnabled, current.terrainTypes, current.weirdWallsSelection, current.bossMonster, current.biggerDungeons, current.funLevel ?? "ANY");
     if (requestedChestDifficulty === "RANDOM") return candidate;
     const gauntlet = hasStartGauntlet(objects, current.walls, current.height, current.weirdWalls ?? new Map());
-    const fit = candidateChestFitScore(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread, gauntlet);
+    const fit = candidateChestFitScore(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread, gauntlet, current.biggerDungeons);
     if (fit > bestFit) { bestFit = fit; bestValid = candidate; }
-    if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread, gauntlet)) return candidate;
+    if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread, gauntlet, current.biggerDungeons)) return candidate;
   }
   if (bestValid) return bestValid;
   throw new Error(`Could not reroll chests after ${maxAttempts.toLocaleString()} attempts.`);

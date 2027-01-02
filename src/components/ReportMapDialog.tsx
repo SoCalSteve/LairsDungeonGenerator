@@ -103,7 +103,7 @@ export function captureMapReport(
 
   const summary = map.chestDifficultySummary;
   const chestScores = (map.chestDifficultyScores ?? []).map(s => {
-    const tier = chestScoreTier(s.score);
+    const tier = chestScoreTier(s.score, map.biggerDungeons);
     return `${s.name} @ ${coord(s.cell)}: ${titleCase(tier)} (${s.score.toFixed(1)})`;
   });
 

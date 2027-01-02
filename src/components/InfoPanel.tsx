@@ -23,8 +23,8 @@ interface InfoPanelProps {
   map: GeneratedMap;
 }
 
-function ratingLabel(score: number): string {
-  const tier = chestScoreTier(score);
+function ratingLabel(score: number, biggerDungeons = false): string {
+  const tier = chestScoreTier(score, biggerDungeons);
   return tier.charAt(0) + tier.slice(1).toLowerCase();
 }
 
@@ -56,7 +56,7 @@ export default function InfoPanel({ map }: InfoPanelProps) {
           <summary className="cursor-pointer font-serif text-xl text-primary">
             Manifest
             <span className="ml-2 align-middle text-xs font-mono text-muted-foreground">
-              Valid map · {map.walls.size} walls · {goals.length} goals · Chest result: {map.chestDifficultySummary.achieved}
+              Valid map · {map.walls.size} walls · {goals.length} goals · Chest: {map.chestDifficultySummary.achieved} · Fun: {map.funSummary.achieved} ({map.funSummary.score.toFixed(1)})
             </span>
           </summary>
           <div className="mt-4 space-y-4">
@@ -91,12 +91,20 @@ export default function InfoPanel({ map }: InfoPanelProps) {
                 <div><span className="text-muted-foreground">Style:</span> <span className="font-mono">{map.chestSpread}</span></div>
                 {map.chestDifficultySummary.notice && <div className="mt-2 rounded border border-amber-500/30 bg-amber-500/10 p-2 text-amber-400">{map.chestDifficultySummary.notice}</div>}
               </div>
+              <div className="rounded border border-border/20 bg-background/40 p-2 text-xs space-y-1 mb-2">
+                <div className="flex justify-between items-center">
+                  <span className="text-muted-foreground font-serif">Fun Score</span>
+                  <span className="font-mono text-primary">{map.funSummary.achieved} · {map.funSummary.score.toFixed(1)} / 10</span>
+                </div>
+                <div><span className="text-muted-foreground">Requested:</span> <span className="font-mono">{map.funSummary.requested}</span></div>
+                <div className="text-[10px] text-muted-foreground font-mono">{map.funSummary.explanation}</div>
+              </div>
               <div className="space-y-1.5">
                 {map.chestDifficultyScores.map(score => (
                   <div key={`${score.name}-${coord(score.cell)}`} className="text-xs bg-background/40 p-2 rounded border border-border/20">
                     <div className="flex justify-between items-center">
                       <span className="font-semibold text-amber-500">{score.name}</span>
-                      <span className="font-mono text-primary">{ratingLabel(score.score)} · {score.score.toFixed(1)}</span>
+                      <span className="font-mono text-primary">{ratingLabel(score.score, map.biggerDungeons)} · {score.score.toFixed(1)}</span>
                     </div>
                     <div className="text-[10px] text-muted-foreground font-mono">{score.explanation}</div>
                   </div>
