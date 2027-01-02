@@ -664,6 +664,58 @@ function pocketMatchesContent(objects: Map<string, MapObject>, pocket: Set<strin
   return hasAnyFeature(objects, pocket);
 }
 
+// Secret Door pocket odds. Every candidate used to be shuffled together, which made
+// one-space rooms ~27% and left ~88% of two-space rooms with one empty cell, simply
+// because there are more two-space candidates. Now each seed picks a bucket up front.
+/** Chance that a Secret Door encloses 2 spaces rather than 1. */
+export const SECRET_DOOR_TWO_SPACE_CHANCE = 0.5;
+/** Chance that a 2-space Secret Door room has both spaces filled (vs exactly one filled). */
+export const SECRET_DOOR_BOTH_FILLED_CHANCE = 0.5;
+
+type SecretDoorPocketBucket = "ONE" | "TWO_ONE_FILLED" | "TWO_BOTH_FILLED";
+
+/**
+ * Picks the target Secret Door pocket for a map from its seed alone, using a separate
+ * RNG stream, so every generation attempt and validation retry for that seed aims at
+/** Avalanche hash so consecutive seeds get well-spread values in [0, 1). */
+function seedUnitHash(seed: number, salt: number): number {
+  let h = (seed ^ salt) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
+function chooseSecretDoorPocketPreference(seed: number): SecretDoorPocketBucket {
+  // Two independent hashes, so the size and fill decisions do not share a stream.
+  if (seedUnitHash(seed, 0x5ec4e7d0) >= SECRET_DOOR_TWO_SPACE_CHANCE) return "ONE";
+  return seedUnitHash(seed, 0x1b873593) < SECRET_DOOR_BOTH_FILLED_CHANCE ? "TWO_BOTH_FILLED" : "TWO_ONE_FILLED";
+}
+
+function secretDoorPocketBucket(objects: Map<string, MapObject>, shape: Cell[]): SecretDoorPocketBucket {
+  if (shape.length === 1) return "ONE";
+  const filled = shape.filter(c => objects.has(cellKey(c))).length;
+  return filled >= 2 ? "TWO_BOTH_FILLED" : "TWO_ONE_FILLED";
+}
+
+/**
+ * Orders candidate pockets so the preferred bucket is tried first, then the other
+ * buckets, so a Secret Door is still placed whenever the old search would find one.
+ * Without a preference the shapes keep their plain shuffled order.
+ */
+function orderSecretDoorPocketShapes(
+  rng: ReturnType<typeof createRng>,
+  shapes: Cell[][],
+  objects: Map<string, MapObject>,
+  preference: SecretDoorPocketBucket | undefined,
+): Cell[][] {
+  rng.shuffle(shapes);
+  if (!preference) return shapes;
+  const all: SecretDoorPocketBucket[] = ["ONE", "TWO_ONE_FILLED", "TWO_BOTH_FILLED"];
+  const order = [preference, ...all.filter(b => b !== preference)];
+  return order.flatMap(bucket => shapes.filter(shape => secretDoorPocketBucket(objects, shape) === bucket));
+}
+
 function findForcedPocketWeirdWallPlacement(
   rng: ReturnType<typeof createRng>,
   objects: Map<string, MapObject>,
@@ -672,14 +724,15 @@ function findForcedPocketWeirdWallPlacement(
   options: {
     contentRule: PocketContentRule;
     outsideMustBeEmpty?: boolean;
+    /** Secret Door only: try this pocket bucket first (see orderSecretDoorPocketShapes). */
+    pocketPreference?: SecretDoorPocketBucket;
     forbiddenCells?: Set<string>;
     forbiddenEdges?: Set<string>;
     lockedRegularWalls?: Set<string>;
   },
 ): { edge: string; required: Set<string>; pocket: Set<string>; outside: Cell; inside: Cell; walls: Set<string> } | null {
   const targetWallCount = regularWalls.size;
-  const shapes = makePocketShapes(height);
-  rng.shuffle(shapes);
+  const shapes = orderSecretDoorPocketShapes(rng, makePocketShapes(height), objects, options.pocketPreference);
   const forbiddenCells = options.forbiddenCells ?? new Set<string>();
   const forbiddenEdges = options.forbiddenEdges ?? new Set<string>();
   const lockedRegularWalls = options.lockedRegularWalls ?? new Set<string>();
@@ -805,6 +858,7 @@ function findSecretDoorPlacement(
   objects: Map<string, MapObject>,
   regularWalls: Set<string>,
   height: number,
+  pocketPreference?: SecretDoorPocketBucket,
 ): { edge: string; required: Set<string> } | null {
   // Secret Doors card: the enclosed area is 1 or 2 spaces, and "Anything is fair game to hide
   // in the enclosed area, following normal placement rules", so a lone trap is allowed.
@@ -812,6 +866,7 @@ function findSecretDoorPlacement(
   // The card does not require the space outside the door to be empty, so that is not required.
   const placement = findForcedPocketWeirdWallPlacement(rng, objects, regularWalls, height, {
     contentRule: "ANY_FEATURE",
+    pocketPreference,
   });
   if (!placement) return null;
   replaceSetContents(regularWalls, placement.walls);
@@ -998,12 +1053,13 @@ function placeWeirdWalls(
   regularWalls: Set<string>,
   height: number,
   chestDifficulty: ChestDifficulty = "MEDIUM",
+  secretDoorPocketPreference?: SecretDoorPocketBucket,
 ): Map<string, WeirdWallType> {
   const weird = new Map<string, WeirdWallType>();
   if (selection === "NONE") return weird;
 
   if (selection === "SECRET") {
-    const placement = findSecretDoorPlacement(rng, objects, regularWalls, height);
+    const placement = findSecretDoorPlacement(rng, objects, regularWalls, height, secretDoorPocketPreference);
     if (!placement) throw new Error("Could not place a Secret Door enclosing 1 or 2 spaces that hide at least one feature.");
     weird.set(placement.edge, "SECRET");
   } else if (selection === "PORTCULLIS") {
@@ -2047,7 +2103,7 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
       const { objects, resolvedBoss } = placeBaseObjects(rng, monsterTypes, trapTypes, height, profile.chestCount, challengeType, bossSelection, kickstarterEnabled);
       const wallCount = exactWalls ?? rng.randInt(minWalls, maxWalls);
       const regularWalls = placeWalls(rng, objects, wallCount, height);
-      const weirdWallMap = placeWeirdWalls(rng, weirdSelection, objects, regularWalls, height, chestDifficulty);
+      const weirdWallMap = placeWeirdWalls(rng, weirdSelection, objects, regularWalls, height, chestDifficulty, chooseSecretDoorPocketPreference(resolvedSeed));
       placeTerrain(rng, objects, regularWalls, weirdWallMap, height, terrainEnabled, terrainTypes, resolvedBoss);
 
       const { valid, linePaths } = validateMap(objects, regularWalls, monsterTypes, trapTypes, effectiveMinWalls, effectiveMaxWalls, height, profile.chestCount, weirdWallMap, allowAdjacentGoals);
