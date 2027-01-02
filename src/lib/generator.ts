@@ -1778,135 +1778,261 @@ function weirdWallGatekeeping(
   return { bonus: Math.min(bonus, 3.0), types: gatedTypes };
 }
 
+/**
+ * Returns true if the map has a forced start-gauntlet:
+ * - any Monster or Trap within <=3 wall-aware steps of Start is a mandatory bottleneck for ALL chests, OR
+ * - 2+ hazards within <=3 steps of Start are each mandatory bottlenecks for >=75% of chests, OR
+ * - every open neighbor immediately adjacent to Start is a Monster or Trap.
+ */
+export function hasStartGauntlet(
+  objects: Map<string, MapObject>,
+  walls: Set<string>,
+  height: number,
+  weirdWalls?: Map<string, WeirdWallType>,
+): boolean {
+  const start = getStartCell(objects);
+  const startKey = cellKey(start);
+  const chestEntries = Array.from(objects.entries()).filter(([, o]) => o.subtype === "TREASURE");
+  if (chestEntries.length === 0) return false;
+
+  // Check if all immediate open neighbors of Start are hazards
+  const startNeighbors = Array.from(orthogonalNeighbors(start, height)).filter(n => !wallExistsBetween(start, n, walls, weirdWalls));
+  if (startNeighbors.length > 0 && startNeighbors.every(n => {
+    const k = cellHazardKind(n, objects, startKey, "");
+    return k === "MONSTER" || k === "TRAP";
+  })) {
+    return true;
+  }
+
+  // Shortest-path distances from Start
+  const distFromStart = new Map<string, number>([[startKey, 0]]);
+  const q: Cell[] = [start];
+  for (let h = 0; h < q.length; h++) {
+    const c = q[h];
+    const d = distFromStart.get(cellKey(c))!;
+    for (const n of orthogonalNeighbors(c, height)) {
+      if (wallExistsBetween(c, n, walls, weirdWalls)) continue;
+      const nk = cellKey(n);
+      if (distFromStart.has(nk)) continue;
+      distFromStart.set(nk, d + 1);
+      q.push(n);
+    }
+  }
+
+  let nearMultiShared = 0;
+  for (const [hk, obj] of objects) {
+    if (obj.subtype !== "MONSTER" && obj.subtype !== "TRAP") continue;
+    const d = distFromStart.get(hk);
+    if (d === undefined || d < 1 || d > 3) continue;
+    let blockedChests = 0;
+    for (const [ck] of chestEntries) {
+      if (!canReachAvoiding(start, parseKey(ck), walls, height, weirdWalls, (c) => cellKey(c) === hk)) {
+        blockedChests++;
+      }
+    }
+    if (blockedChests === chestEntries.length) return true;
+    if (blockedChests / chestEntries.length >= 0.75) nearMultiShared++;
+  }
+  return nearMultiShared >= 2;
+}
+
 export function calculateChestDifficultyScores(objects: Map<string, MapObject>, walls: Set<string>, height: number, weirdWalls?: Map<string, WeirdWallType>): ChestDifficultyScore[] {
   const start = getStartCell(objects);
   const startKey = cellKey(start);
   const scrounge = calculateScroungeValues(walls, height);
   const blinkGuarded = getBlinkGuardedGoals(objects, walls, height, weirdWalls);
   const blinkGuardedGoalKeys = new Set<string>(blinkGuarded.values());
+  const totalCells = WIDTH * height;
+
+  // Shortest-path BFS tree from Start (wall-aware, ignoring weird walls as passable for exploration tree)
+  const distFromStart = new Map<string, number>([[startKey, 0]]);
+  const prevFromStart = new Map<string, string | null>([[startKey, null]]);
+  const q: Cell[] = [start];
+  for (let h = 0; h < q.length; h++) {
+    const c = q[h];
+    const ck = cellKey(c);
+    const d = distFromStart.get(ck)!;
+    for (const n of orthogonalNeighbors(c, height)) {
+      if (wallExistsBetween(c, n, walls)) continue;
+      const nk = cellKey(n);
+      if (distFromStart.has(nk)) continue;
+      distFromStart.set(nk, d + 1);
+      prevFromStart.set(nk, ck);
+      q.push(n);
+    }
+  }
+
+  const shortestPathKeys = (targetKey: string): string[] => {
+    if (!distFromStart.has(targetKey)) return [];
+    const p: string[] = [];
+    let cur: string | null | undefined = targetKey;
+    while (cur) { p.push(cur); cur = prevFromStart.get(cur); }
+    return p.reverse();
+  };
+
+  // All goals (chests + exit) for main-artery & shared-bottleneck calculation
+  const allGoalKeys: string[] = [];
+  for (const [k, obj] of objects) {
+    if (obj.subtype === "TREASURE" || obj.subtype === "EXIT") allGoalKeys.push(k);
+  }
+  const goalPaths = new Map<string, Set<string>>();
+  const goalHazardDoms = new Map<string, string[]>();
+  const domShareCount = new Map<string, number>();
+
+  for (const gk of allGoalKeys) {
+    const pKeys = shortestPathKeys(gk);
+    goalPaths.set(gk, new Set(pKeys));
+    const gCell = parseKey(gk);
+    const doms: string[] = [];
+    for (const ck of pKeys) {
+      if (ck === startKey || ck === gk) continue;
+      const hk = cellHazardKind(parseKey(ck), objects, startKey, gk);
+      if (!hk) continue;
+      if (!canReachAvoiding(start, gCell, walls, height, weirdWalls, (c) => cellKey(c) === ck)) {
+        doms.push(ck);
+        domShareCount.set(ck, (domShareCount.get(ck) ?? 0) + 1);
+      }
+    }
+    goalHazardDoms.set(gk, doms);
+  }
+
+  // Weird-wall sharing: discount a weird wall if it gates ALL goals (start bottleneck)
+  const weirdWallGatedGoalCount = new Map<WeirdWallType, number>();
+  if (weirdWalls && weirdWalls.size > 0) {
+    const byType = new Map<WeirdWallType, Set<string>>();
+    for (const [edge, type] of weirdWalls) {
+      if (!byType.has(type)) byType.set(type, new Set());
+      byType.get(type)!.add(edge);
+    }
+    for (const [type, edges] of byType) {
+      const comp = componentFromWithClosedEdges(start, walls, height, edges);
+      let cnt = 0;
+      for (const gk of allGoalKeys) if (!comp.has(gk)) cnt++;
+      weirdWallGatedGoalCount.set(type, cnt);
+    }
+  }
+
+  const scale = height === 8 ? 1.2 : 1.0;
   const scores: ChestDifficultyScore[] = [];
 
   for (const [key, obj] of objects) {
     if (obj.subtype !== "TREASURE") continue;
     const cell = parseKey(key);
     const { valid, path } = isValidGoalPath(start, cell, objects, walls, height, weirdWalls);
-    const distance = valid ? path.length - 1 : Number.POSITIVE_INFINITY;
-    const turns = valid ? countTurns(path) : 0;
+    const shortestDist = distFromStart.get(key) ?? Number.POSITIVE_INFINITY;
+    const distance = Number.isFinite(shortestDist) ? shortestDist : (valid ? path.length - 1 : Number.POSITIVE_INFINITY);
+    const spKeys = shortestPathKeys(key);
+    const spCells = spKeys.map(parseKey);
+    const turns = spCells.length > 0 ? countTurns(spCells) : (valid ? countTurns(path) : 0);
     const pressure = valid ? routeWallPressure(path, objects, scrounge) : 0;
     const nearby = nearbyEmptyScrounge(cell, objects, walls, height, scrounge);
     const hazards = valid ? routeHazardCount(path, objects, start, cell, walls, height, weirdWalls) : 0;
 
-    if (!valid) {
+    if (!valid || !Number.isFinite(distance)) {
       scores.push({ cell, name: obj.name, distance, turns, routeWallPressure: pressure, nearbyEmptyScrounge: nearby, routeHazards: hazards, score: Number.POSITIVE_INFINITY, explanation: "unreachable" });
       continue;
     }
 
-    // Part 1: Forced-path hazard analysis (primary driver)
-    const canBypassAllHazards = canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => cellHazardKind(c, objects, startKey, key) !== null);
-    const mustCrossMonster = !canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => cellHazardKind(c, objects, startKey, key) === "MONSTER");
-    const mustCrossTrap = !canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => cellHazardKind(c, objects, startKey, key) === "TRAP");
-    const mustCrossTerrain = !canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => cellHazardKind(c, objects, startKey, key) === "TERRAIN");
-    const mustCrossCombat = !canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => {
-      const k = cellHazardKind(c, objects, startKey, key);
-      return k === "MONSTER" || k === "TRAP";
-    });
+    // Part 1: Exploration depth & path complexity (how late in fog-of-war play this chest is found)
+    let closerCount = 0;
+    for (const d of distFromStart.values()) if (d < distance) closerCount++;
+    const closerFrac = closerCount / totalCells;
+    const depthScore = closerFrac * 4.0 + Math.min(distance / scale, 12) * 0.25 + Math.min(turns, 6) * 0.12;
 
-    const { steps: minHazardSteps } = minHazardPathStats(start, cell, objects, walls, height, weirdWalls);
-    const bypassDetour = canBypassAllHazards ? Math.max(0, minHazardSteps - distance) : 0;
-
-    let forcedScore = 0;
-    let forcedLabel = "unguarded";
-    if (mustCrossMonster && mustCrossTrap) {
-      forcedScore = 8.5 + (mustCrossTerrain ? 1.5 : 0);
-      forcedLabel = mustCrossTerrain ? "forced monster+trap+terrain" : "forced monster+trap";
-    } else if (mustCrossMonster || mustCrossTrap) {
-      forcedScore = 4.5 + (mustCrossTerrain ? 1.5 : 0);
-      const which = mustCrossMonster ? "monster" : "trap";
-      forcedLabel = mustCrossTerrain ? `forced ${which}+terrain` : `forced ${which}`;
-    } else if (mustCrossCombat) {
-      forcedScore = 3.5 + (mustCrossTerrain ? 1.5 : 0);
-      forcedLabel = mustCrossTerrain ? "forced hazard choice+terrain" : "forced monster-or-trap";
-    } else if (mustCrossTerrain) {
-      forcedScore = 2.0;
-      forcedLabel = "forced terrain";
-    } else if (!canBypassAllHazards) {
-      forcedScore = 1.8;
-      forcedLabel = "forced hazard-or-terrain";
-    } else if (bypassDetour > 0) {
-      forcedScore = Math.min(bypassDetour, 6) * 0.45;
-      forcedLabel = `bypassable (detour +${bypassDetour})`;
+    // Part 2: Off-artery detour & alcove hiddenness (discounts main-route freebies)
+    const artery = new Set<string>();
+    for (const gk of allGoalKeys) {
+      if (gk === key) continue;
+      for (const ck of goalPaths.get(gk) ?? []) artery.add(ck);
     }
-
-    // Part 2: Hazard clustering & guard pressure
-    const dominators = findMandatoryBottleneckCells(start, cell, path, walls, height, weirdWalls);
-    const directGuards = new Map<string, "MONSTER" | "TRAP">();
-    const approachGuards = new Map<string, "MONSTER" | "TRAP">();
-
-    for (const n of orthogonalNeighbors(cell, height)) {
-      if (wallExistsBetween(cell, n, walls)) continue;
-      const k = cellHazardKind(n, objects, startKey, key);
-      if (k === "MONSTER" || k === "TRAP") directGuards.set(cellKey(n), k);
-    }
-    for (const dom of dominators) {
-      const domKind = cellHazardKind(dom, objects, startKey, key);
-      if ((domKind === "MONSTER" || domKind === "TRAP") && !directGuards.has(cellKey(dom))) {
-        approachGuards.set(cellKey(dom), domKind);
-      }
-      for (const n of orthogonalNeighbors(dom, height)) {
-        if (wallExistsBetween(dom, n, walls)) continue;
-        const nk = cellKey(n);
-        if (directGuards.has(nk)) continue;
-        const k = cellHazardKind(n, objects, startKey, key);
-        if (k === "MONSTER" || k === "TRAP") approachGuards.set(nk, k);
-      }
-    }
-
-    const allGuardKeys = new Map<string, "MONSTER" | "TRAP">([...directGuards, ...approachGuards]);
-    let hasMixedCluster = false;
-    for (const [gk, gKind] of allGuardKeys) {
-      if (gKind !== "MONSTER") continue;
-      const gc = parseKey(gk);
-      for (const n of orthogonalNeighbors(gc, height)) {
-        if (wallExistsBetween(gc, n, walls)) continue;
-        if (allGuardKeys.get(cellKey(n)) === "TRAP") {
-          hasMixedCluster = true;
-          break;
+    let offArtery = distance;
+    if (artery.has(key)) {
+      offArtery = 0;
+    } else if (artery.size > 0) {
+      const seen = new Map<string, number>([[key, 0]]);
+      const bq: Cell[] = [cell];
+      for (let h = 0; h < bq.length; h++) {
+        const cur = bq[h];
+        const curK = cellKey(cur);
+        const cd = seen.get(curK)!;
+        if (artery.has(curK)) { offArtery = cd; break; }
+        for (const n of orthogonalNeighbors(cur, height)) {
+          if (wallExistsBetween(cur, n, walls)) continue;
+          const nk = cellKey(n);
+          if (seen.has(nk)) continue;
+          seen.set(nk, cd + 1);
+          bq.push(n);
         }
       }
-      if (hasMixedCluster) break;
     }
-
-    const directGuardScore = Math.min(directGuards.size, 3) * 1.0;
-    const approachGuardScore = Math.min(approachGuards.size, 3) * 0.6;
-    const mixedClusterScore = hasMixedCluster ? 2.5 : 0;
-    const blinkScore = blinkGuardedGoalKeys.has(key) ? 1.5 : 0;
-    const guardScore = directGuardScore + approachGuardScore + mixedClusterScore + blinkScore;
-
-    // Part 3: Alcove constriction & Weird-Wall gatekeeping + wall-aware nearby scrounge
     const blockedSides = countBlockedSides(cell, walls, height);
-    const alcoveScore = blockedSides >= 3 ? 2.0 : blockedSides === 2 ? 0.75 : 0;
-    const alcoveLabel = blockedSides >= 3 ? "alcove" : blockedSides === 2 ? "corner" : "open";
-    const { bonus: weirdWallScore, types: gatedWeirdWalls } = weirdWallGatekeeping(start, key, walls, height, weirdWalls);
-    const nearbyTieBreaker = Math.min(nearby, 6) * 0.15;
+    const alcoveScore = blockedSides >= 3 ? 1.1 : blockedSides === 2 ? 0.3 : 0;
+    const alcoveLabel = blockedSides >= 3 ? "dead-end" : blockedSides === 2 ? "corner" : "open";
+    const branchScore = Math.min(offArtery, 6) * 0.55 + alcoveScore;
 
-    // Part 4: Tightly capped distance tie-breaker (max +1.5)
-    const distanceScore = Math.min(distance, 6) * 0.25;
-
-    const score = Number((forcedScore + guardScore + alcoveScore + weirdWallScore + nearbyTieBreaker + distanceScore).toFixed(2));
-
-    const parts: string[] = [`${forcedLabel} (+${forcedScore.toFixed(1)})`];
-    if (guardScore > 0) {
-      const gDetails: string[] = [];
-      if (directGuards.size > 0) gDetails.push(`${directGuards.size} direct`);
-      if (approachGuards.size > 0) gDetails.push(`${approachGuards.size} bottleneck`);
-      if (hasMixedCluster) gDetails.push("mixed cluster");
-      if (blinkScore > 0) gDetails.push("blink guard");
-      parts.push(`guards: ${gDetails.join(", ")} (+${guardScore.toFixed(1)})`);
+    // Part 3: Own-branch mandatory hazards (shared start bottlenecks heavily discounted; avoidable side guards ignored)
+    const doms = goalHazardDoms.get(key) ?? [];
+    let hazardScore = 0;
+    let ownMon = 0, ownTrap = 0, ownTerr = 0, sharedDisc = 0;
+    for (const dk of doms) {
+      const sh = domShareCount.get(dk) ?? 1;
+      const shareMult = sh === 1 ? 1.0 : sh === 2 ? 0.45 : 0.1;
+      const hk = cellHazardKind(parseKey(dk), objects, startKey, key);
+      const baseW = hk === "MONSTER" ? 2.6 : hk === "TRAP" ? 1.9 : 1.2;
+      hazardScore += baseW * shareMult;
+      if (sh <= 2) {
+        if (hk === "MONSTER") ownMon++;
+        else if (hk === "TRAP") ownTrap++;
+        else ownTerr++;
+      } else {
+        sharedDisc++;
+      }
     }
-    const gateLabel = gatedWeirdWalls.length > 0 ? ` + ${gatedWeirdWalls.map(t => t.toLowerCase()).join("/")}` : "";
-    parts.push(`${alcoveLabel}${gateLabel} (+${(alcoveScore + weirdWallScore).toFixed(1)})`);
-    parts.push(`dist ${distance} (+${distanceScore.toFixed(1)})`);
-    if (nearbyTieBreaker > 0) parts.push(`scrounge ${nearby} (+${nearbyTieBreaker.toFixed(1)})`);
+
+    // Non-dominator forced hazard choice (parallel hazard-blocked paths) or bypass detour
+    const canBypassAll = canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => cellHazardKind(c, objects, startKey, key) !== null);
+    let bypassDetour = 0;
+    let forcedChoiceLabel = "";
+    if (!canBypassAll && (ownMon + ownTrap + ownTerr) === 0 && sharedDisc === 0) {
+      const mustCrossCombat = !canReachAvoiding(start, cell, walls, height, weirdWalls, (c) => {
+        const k = cellHazardKind(c, objects, startKey, key);
+        return k === "MONSTER" || k === "TRAP";
+      });
+      hazardScore += mustCrossCombat ? 1.6 : 0.9;
+      forcedChoiceLabel = mustCrossCombat ? "forced hazard choice" : "forced terrain";
+    } else if (canBypassAll) {
+      const { steps: minHazardSteps } = minHazardPathStats(start, cell, objects, walls, height, weirdWalls);
+      bypassDetour = Math.max(0, minHazardSteps - distance);
+      if (bypassDetour > 0) hazardScore += Math.min(bypassDetour, 5) * 0.25;
+    }
+
+    const blinkScore = blinkGuardedGoalKeys.has(key) ? 0.8 : 0;
+    hazardScore += blinkScore;
+
+    // Part 4: Weird-wall gatekeeping (discounted if gating all goals)
+    const { bonus: rawWeirdBonus, types: gatedWeirdWalls } = weirdWallGatekeeping(start, key, walls, height, weirdWalls);
+    let weirdWallScore = 0;
+    if (rawWeirdBonus > 0 && gatedWeirdWalls.length > 0) {
+      const allShared = gatedWeirdWalls.every(t => (weirdWallGatedGoalCount.get(t) ?? 1) >= allGoalKeys.length);
+      weirdWallScore = allShared ? rawWeirdBonus * 0.25 : rawWeirdBonus;
+    }
+
+    const score = Number((depthScore + branchScore + hazardScore + weirdWallScore).toFixed(2));
+
+    // Build honest, player-readable explanation
+    const parts: string[] = [`dist ${distance} · deep ${Math.round(closerFrac * 100)}%`];
+    parts.push(offArtery === 0 ? "on main route" : `off-route +${offArtery}`);
+    if (alcoveLabel !== "open") parts.push(alcoveLabel);
+    const hBits: string[] = [];
+    if (ownMon > 0) hBits.push(`${ownMon} own monster`);
+    if (ownTrap > 0) hBits.push(`${ownTrap} own trap`);
+    if (ownTerr > 0) hBits.push(`${ownTerr} own terrain`);
+    if (forcedChoiceLabel) hBits.push(forcedChoiceLabel);
+    if (bypassDetour > 0) hBits.push(`bypass +${bypassDetour}`);
+    if (blinkScore > 0) hBits.push("blink");
+    if (sharedDisc > 0) hBits.push(`${sharedDisc} shared bottleneck (discounted)`);
+    parts.push(hBits.length > 0 ? `${hBits.join(", ")} (+${hazardScore.toFixed(1)})` : "unguarded");
+    if (weirdWallScore > 0) parts.push(`${gatedWeirdWalls.map(t => t.toLowerCase()).join("/")} (+${weirdWallScore.toFixed(1)})`);
 
     const explanation = parts.join(" · ");
     scores.push({ cell, name: obj.name, distance, turns, routeWallPressure: pressure, nearbyEmptyScrounge: nearby, routeHazards: hazards, score, explanation });
@@ -1923,19 +2049,19 @@ function chestScoreStats(scores: ChestDifficultyScore[]) {
 }
 const CHEST_DIFFICULTY_RANK: Record<ChestDifficulty, number> = { RANDOM: 0, EASY: 1, MEDIUM: 2, HARD: 3, BRUTAL: 4 };
 export const CHEST_SCORE_RANGES: Record<Exclude<ChestDifficulty, "RANDOM">, { min: number; max: number }> = {
-  EASY: { min: 0, max: 4.5 },
-  MEDIUM: { min: 4.5, max: 7.5 },
-  HARD: { min: 7.5, max: 11.0 },
-  BRUTAL: { min: 11.0, max: Infinity },
+  EASY: { min: 0, max: 3.8 },
+  MEDIUM: { min: 3.8, max: 5.6 },
+  HARD: { min: 5.6, max: 7.2 },
+  BRUTAL: { min: 7.2, max: Infinity },
 };
 const CHEST_EASIEST_FLOORS: Record<Exclude<ChestDifficulty, "RANDOM">, number> = {
   EASY: 0,
-  MEDIUM: 2.0,
-  HARD: 4.5,
-  BRUTAL: 7.0,
+  MEDIUM: 1.5,
+  HARD: 3.0,
+  BRUTAL: 4.2,
 };
 const CHEST_SPREAD_LIMITS: Record<Exclude<ChestDifficulty, "RANDOM">, Record<ChestSpread, number>> = {
-  EASY: { BALANCED: 3.0, SWINGY: 6.0 },
+  EASY: { BALANCED: 3.0, SWINGY: 6.5 },
   MEDIUM: { BALANCED: 3.5, SWINGY: 8.5 },
   HARD: { BALANCED: 4.0, SWINGY: 10.0 },
   BRUTAL: { BALANCED: 4.5, SWINGY: 12.0 },
@@ -1950,13 +2076,15 @@ export function chestScoreTier(score: number): Exclude<ChestDifficulty, "RANDOM"
 
 function scoreRangeCenter(difficulty: Exclude<ChestDifficulty, "RANDOM">): number {
   const r = CHEST_SCORE_RANGES[difficulty];
-  return Number.isFinite(r.max) ? (r.min + r.max) / 2 : r.min + 2.5;
+  return Number.isFinite(r.max) ? (r.min + r.max) / 2 : r.min + 1.5;
 }
-function chestScoresMatchDifficulty(scores: ChestDifficultyScore[], difficulty: Exclude<ChestDifficulty, "RANDOM">, spreadMode: ChestSpread): boolean {
+function chestScoresMatchDifficulty(scores: ChestDifficultyScore[], difficulty: Exclude<ChestDifficulty, "RANDOM">, spreadMode: ChestSpread, startGauntlet = false): boolean {
+  if (startGauntlet) return false;
   const { average, easiest, spread } = chestScoreStats(scores);
   if (!Number.isFinite(average)) return false;
   const range = CHEST_SCORE_RANGES[difficulty];
   if (spread > CHEST_SPREAD_LIMITS[difficulty][spreadMode]) return false;
+  if (spreadMode === "SWINGY" && spread < 3.0) return false;
   if (average < range.min || average >= range.max) return false;
   return easiest >= CHEST_EASIEST_FLOORS[difficulty];
 }
@@ -1972,19 +2100,21 @@ function achievedChestDifficulty(scores: ChestDifficultyScore[], spreadMode: Che
   if (average >= CHEST_SCORE_RANGES.MEDIUM.min && easiest >= CHEST_EASIEST_FLOORS.MEDIUM) return "MEDIUM";
   return chestScoreTier(average);
 }
-function candidateChestFitScore(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread): number {
+function candidateChestFitScore(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread, startGauntlet = false): number {
   const { average, easiest, spread } = chestScoreStats(scores);
   if (!Number.isFinite(average)) return -Infinity;
   if (requested === "RANDOM") return 0;
   const target = scoreRangeCenter(requested);
   const spreadLimit = CHEST_SPREAD_LIMITS[requested][spreadMode];
   const closenessPenalty = Math.abs(average - target) * 4;
-  const spreadPenalty = Math.max(0, spread - spreadLimit) * 5 + (spreadMode === "BALANCED" ? spread * 0.8 : -Math.min(spread, spreadLimit) * 0.35);
+  const spreadPenalty = Math.max(0, spread - spreadLimit) * 5
+    + (spreadMode === "BALANCED" ? spread * 0.9 : Math.max(0, 3.5 - spread) * 3.0 - Math.min(spread, spreadLimit) * 0.4);
   const achievedRank = CHEST_DIFFICULTY_RANK[achievedChestDifficulty(scores, spreadMode)];
   const requestedRank = CHEST_DIFFICULTY_RANK[requested];
   const rankPenalty = Math.abs(achievedRank - requestedRank) * 15;
-  const exactBonus = chestScoresMatchDifficulty(scores, requested, spreadMode) ? 20 : 0;
-  return 150 + exactBonus - closenessPenalty - spreadPenalty - rankPenalty + easiest * 0.25;
+  const exactBonus = chestScoresMatchDifficulty(scores, requested, spreadMode, startGauntlet) ? 20 : 0;
+  const gauntletPenalty = startGauntlet ? 120 : 0;
+  return 150 + exactBonus - closenessPenalty - spreadPenalty - rankPenalty - gauntletPenalty + easiest * 0.25;
 }
 function chestDifficultySummary(scores: ChestDifficultyScore[], requested: ChestDifficulty, spreadMode: ChestSpread): ChestDifficultySummary {
   const { average, easiest, hardest, spread } = chestScoreStats(scores);
@@ -2094,7 +2224,8 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
   let bestValid: GeneratedMap | null = null;
   let bestFit = -Infinity;
   let validCandidates = 0;
-  const desiredValidCandidates = chestDifficulty === "BRUTAL" ? 500 : chestDifficulty === "RANDOM" ? 1 : 400;
+  const desiredValidCandidates = chestDifficulty === "BRUTAL" ? 260 : chestDifficulty === "RANDOM" ? 1 : 160;
+  const minCandidatesBeforeStop = chestDifficulty === "BRUTAL" ? 30 : 20;
   const effectiveMinWalls = exactWalls ?? minWalls;
   const effectiveMaxWalls = exactWalls ?? maxWalls;
 
@@ -2111,10 +2242,11 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
       const candidate = buildGeneratedMap(objects, regularWalls, weirdWallMap, linePaths, attempt, resolvedSeed, height, progressionLevel, chestDifficulty, chestSpread, kickstarterEnabled, challengeType, terrainEnabled, terrainTypes, weirdSelection, resolvedBoss, biggerDungeons);
       validCandidates++;
       if (chestDifficulty === "RANDOM") return candidate;
-      const fit = candidateChestFitScore(candidate.chestDifficultyScores, chestDifficulty, chestSpread)
+      const gauntlet = hasStartGauntlet(objects, regularWalls, height, weirdWallMap);
+      const fit = candidateChestFitScore(candidate.chestDifficultyScores, chestDifficulty, chestSpread, gauntlet)
         + (weirdSelection === "GATE_KEY" ? gateKeyFitScore(objects, regularWalls, height, weirdWallMap, chestDifficulty) : 0);
       if (fit > bestFit) { bestFit = fit; bestValid = candidate; }
-      if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, chestDifficulty, chestSpread) && validCandidates >= 75) {
+      if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, chestDifficulty, chestSpread, gauntlet) && validCandidates >= minCandidatesBeforeStop) {
         return bestValid ?? candidate;
       }
       if (validCandidates >= desiredValidCandidates) break;
@@ -2151,9 +2283,10 @@ export function rerollChestsOnly(current: GeneratedMap, options: Partial<Generat
     if (!valid) continue;
     const candidate = buildGeneratedMap(objects, current.walls, current.weirdWalls ?? new Map(), linePaths, attempt, seed, current.height, current.progressionLevel, requestedChestDifficulty, chestSpread, current.kickstarterEnabled, current.challengeType, current.terrainEnabled, current.terrainTypes, current.weirdWallsSelection, current.bossMonster, current.biggerDungeons);
     if (requestedChestDifficulty === "RANDOM") return candidate;
-    const fit = candidateChestFitScore(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread);
+    const gauntlet = hasStartGauntlet(objects, current.walls, current.height, current.weirdWalls ?? new Map());
+    const fit = candidateChestFitScore(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread, gauntlet);
     if (fit > bestFit) { bestFit = fit; bestValid = candidate; }
-    if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread)) return candidate;
+    if (chestScoresMatchDifficulty(candidate.chestDifficultyScores, requestedChestDifficulty, chestSpread, gauntlet)) return candidate;
   }
   if (bestValid) return bestValid;
   throw new Error(`Could not reroll chests after ${maxAttempts.toLocaleString()} attempts.`);
