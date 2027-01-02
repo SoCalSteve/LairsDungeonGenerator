@@ -133,11 +133,12 @@ function getObjectIcon(specificType: string): ReactNode {
   }
 }
 
-type TileKind = 'start' | 'goal' | 'monster' | 'trap' | 'terrain' | 'feature' | 'empty';
+type TileKind = 'start' | 'boss' | 'goal' | 'monster' | 'trap' | 'terrain' | 'feature' | 'empty';
 
-function tileKind(obj: { category: string; subtype: string } | undefined): TileKind {
+function tileKind(obj: { category: string; subtype: string; specificType?: string } | undefined): TileKind {
   if (!obj) return 'empty';
   if (obj.category === 'START' || obj.subtype === 'START') return 'start';
+  if (obj.subtype === 'BOSS' || obj.specificType === 'PEDE') return 'boss';
   if (obj.category === 'GOAL') return 'goal';
   if (obj.subtype === 'MONSTER') return 'monster';
   if (obj.subtype === 'TRAP') return 'trap';
@@ -148,6 +149,7 @@ function tileKind(obj: { category: string; subtype: string } | undefined): TileK
 // Subtle category tints: [inner glow colour, frame colour]
 const TILE_TINTS: Record<Exclude<TileKind, 'terrain' | 'empty'>, [string, string]> = {
   start: ['rgba(16, 185, 129, 0.30)', 'rgba(52, 211, 153, 0.70)'],
+  boss: ['rgba(192, 38, 211, 0.34)', 'rgba(232, 121, 249, 0.85)'],
   goal: ['rgba(245, 181, 68, 0.30)', 'rgba(251, 191, 36, 0.72)'],
   monster: ['rgba(225, 29, 72, 0.30)', 'rgba(251, 113, 133, 0.70)'],
   trap: ['rgba(234, 88, 12, 0.32)', 'rgba(251, 146, 60, 0.75)'],
@@ -409,7 +411,12 @@ export default function MapGrid({ map, isGenerating, coordMode = 'cell' }: MapGr
                     <>
                       {!showFrame && <span className="map-corner-coord pointer-events-none map-corner-pos absolute z-[2]">{label}</span>}
                       <div className="relative z-[1] flex h-full w-full flex-col items-center justify-center gap-0.5 px-0.5 pt-0.5 text-center sm:px-1 sm:pt-1 md:gap-1">
-                        {getObjectIcon(obj.specificType)}
+                        {kind === 'boss' && (
+                        <span className="absolute top-1 right-1 rounded bg-fuchsia-600/90 px-1 py-[1px] text-[8px] font-mono font-bold tracking-wider text-white shadow">
+                          BOSS
+                        </span>
+                      )}
+                      {getObjectIcon(obj.specificType)}
                         <div className="map-item-label max-w-full px-0.5 text-center text-[8px] font-bold leading-[1.05] tracking-tight sm:text-[9px] sm:tracking-normal md:text-[11px]">
                           {obj.name}
                         </div>

@@ -560,13 +560,18 @@ function placeBaseObjects(
   if (resolvedBoss === "BKING") {
     setObject(objects, popFreeCell(cells, objects), { category: "GOAL", subtype: "BOSS", specificType: "BKING", name: "Blob King" });
   } else if (resolvedBoss === "VOID") {
-    // Prefer an interior cell so four adjacent Wards are possible.
-    const interior = allCells(height).filter(c => c[0] > 0 && c[0] < WIDTH - 1 && c[1] > 0 && c[1] < height - 1 && !objects.has(cellKey(c)));
+    // Voidlord must be on an interior cell with all 4 orthogonal neighbors free for its 4 Wards & 4 Veils.
+    const interior = allCells(height).filter(c =>
+      c[0] > 0 && c[0] < WIDTH - 1 && c[1] > 0 && c[1] < height - 1
+      && !objects.has(cellKey(c))
+      && [...orthogonalNeighbors(c, height)].every(n => !objects.has(cellKey(n)))
+    );
     rng.shuffle(interior);
-    const bossCell = interior[0] ?? popFreeCell(cells, objects);
+    const bossCell = interior[0];
+    if (!bossCell) throw new Error("No interior cell with 4 free neighbors for Voidlord.");
     setObject(objects, bossCell, { category: "GOAL", subtype: "BOSS", specificType: "VOID", name: "Voidlord" });
     for (const n of orthogonalNeighbors(bossCell, height)) {
-      if (!objects.has(cellKey(n))) setObject(objects, n, { category: "FEATURE", subtype: "WARD", specificType: "WARD", name: "Ward" });
+      setObject(objects, n, { category: "FEATURE", subtype: "WARD", specificType: "WARD", name: "Ward" });
     }
   } else if (resolvedBoss === "CHRONO") {
     setObject(objects, popFreeCell(cells, objects), { category: "GOAL", subtype: "BOSS", specificType: "CHRONO", name: "Chronoclast" });
@@ -1202,11 +1207,40 @@ function placeWeirdWalls(
   secretDoorPocketPreference?: SecretDoorPocketBucket,
 ): Map<string, WeirdWallType> {
   const weird = new Map<string, WeirdWallType>();
+  // Voidlord is always surrounded by 4 Veils (one on each orthogonal edge to its 4 Wards).
+  const voidCell = getCellsBySpecificType(objects, "VOID")[0];
+  if (voidCell) {
+    const voidEdges = new Set<string>();
+    for (const n of orthogonalNeighbors(voidCell, height)) {
+      const ek = wallKey([voidCell, n]);
+      voidEdges.add(ek);
+      weird.set(ek, "VEIL");
+    }
+    let removed = 0;
+    for (const ek of voidEdges) {
+      if (regularWalls.delete(ek)) removed++;
+    }
+    if (removed > 0) {
+      // Restore removed regular walls elsewhere while keeping board connected and respecting special edges
+      const allEdges: string[] = [];
+      for (let y = 0; y < height; y++) for (let x = 0; x < WIDTH; x++) {
+        if (x + 1 < WIDTH) allEdges.push(wallKey([[x, y], [x + 1, y]]));
+        if (y + 1 < height) allEdges.push(wallKey([[x, y], [x, y + 1]]));
+      }
+      const candidates = rng.shuffle(allEdges.filter(e => !regularWalls.has(e) && !voidEdges.has(e)));
+      for (const cand of candidates) {
+        if (removed <= 0) break;
+        regularWalls.add(cand);
+        if (isBoardFullyConnected(regularWalls, height, weird)) removed--;
+        else regularWalls.delete(cand);
+      }
+    }
+  }
   if (selection === "NONE") return weird;
 
   if (selection === "SECRET") {
     const placement = findSecretDoorPlacement(rng, objects, regularWalls, height, secretDoorPocketPreference);
-    if (!placement) throw new Error("Could not place a Secret Door enclosing 1 or 2 spaces that hide at least one feature.");
+    if (!placement || weird.has(placement.edge)) throw new Error("Could not place a Secret Door enclosing 1 or 2 spaces that hide at least one feature.");
     weird.set(placement.edge, "SECRET");
   } else if (selection === "PORTCULLIS") {
     // Portcullises should meaningfully block larger routes, but do not use the Secret Door 1–2 cell pocket rule.
@@ -1383,6 +1417,14 @@ function weirdWallsAreMeaningful(objects: Map<string, MapObject>, walls: Set<str
     if (walls.has(edge)) return false;
     if (weirdWallTouchesTerrain(edge, objects)) return false;
     const [a, b] = wallEndpoints(edge);
+    if (type === "VEIL") {
+      const oa = objects.get(cellKey(a));
+      const ob = objects.get(cellKey(b));
+      const okVeil = (oa?.specificType === "VOID" && ob?.specificType === "WARD")
+        || (ob?.specificType === "VOID" && oa?.specificType === "WARD");
+      if (!okVeil) return false;
+      continue;
+    }
     const closed = new Set<string>([edge]);
     if (componentFromWithClosedEdges(a, walls, height, closed).has(cellKey(b))) return false;
 
@@ -1468,7 +1510,7 @@ function placeTerrain(
   const terrainToPlace: string[] = [];
   if (bossMonster === "BKING") terrainToPlace.push("SLIME", "SLIME");
   if (terrainEnabled) {
-    const normalCount = bossMonster === "BKING" ? 1 : (height === DEEP_HEIGHT ? 4 : 3);
+    const normalCount = Math.max(0, (height === DEEP_HEIGHT ? 4 : 3) - (bossMonster === "BKING" ? 2 : 0));
     const resolvedTerrain = resolveHazardSlotSelections<TerrainType>(
       terrainSelections.length ? terrainSelections : Array(normalCount).fill("RANDOM"),
       TERRAIN_TYPES,
@@ -2456,6 +2498,22 @@ export function validateMap(objects: Map<string, MapObject>, walls: Set<string>,
   if (!crushingWallsPlacementIsValid(objects, walls, height)) errors.push("Crushing Walls must have left+right walls or top+bottom walls.");
   if (!whisperingMobPlacementIsValid(objects, walls, height, weirdWalls)) errors.push("Whispering Mob must be placed in a dead end with three blocked sides.");
   if (!wardsReachableWithoutVoidlord(objects, walls, height, weirdWalls)) errors.push("Each Ward must be reachable from START without passing through Voidlord.");
+  const voidCellCheck = getCellsBySpecificType(objects, "VOID")[0];
+  if (voidCellCheck) {
+    const voidNeighbors = [...orthogonalNeighbors(voidCellCheck, height)];
+    if (voidNeighbors.length !== 4) errors.push("Voidlord must be on an interior space surrounded by 4 Veils and 4 Wards.");
+    for (const vn of voidNeighbors) {
+      if (objects.get(cellKey(vn))?.specificType !== "WARD") errors.push("Every space beside a Voidlord Veil must contain a Ward.");
+      if (weirdWalls.get(wallKey([voidCellCheck, vn])) !== "VEIL") errors.push("Voidlord must be surrounded by 4 Veils.");
+    }
+  }
+  const bkingCellCheck = getCellsBySpecificType(objects, "BKING")[0];
+  if (bkingCellCheck) {
+    const slimes = getCellsBySpecificType(objects, "SLIME");
+    if (slimes.length !== 2 || slimes.some(s => manhattan(s, bkingCellCheck) > 2)) {
+      errors.push("Blob King requires 2 Slime tiles within 2 steps (ignoring walls).");
+    }
+  }
 
   for (const wk of weirdWalls.keys()) if (weirdWallTouchesTerrain(wk, objects)) errors.push("A Weird Wall is adjacent to Terrain.");
   if (!weirdWallsAreMeaningful(objects, walls, height, weirdWalls)) errors.push("Every Weird Wall must be a meaningful blocker/cut-edge with its required placement rules satisfied.");
@@ -2523,18 +2581,21 @@ export function generateMap(options: GenerateOptions = {}): GeneratedMap {
   const weirdSelection: WeirdWallSelection = requestedWeirdSelection === "RANDOM"
     ? weirdChoices[rng.nextInt(weirdChoices.length)]
     : requestedWeirdSelection;
+  const resolvedBossChoice: BossSelection = chooseBoss(bossSelection, kickstarterEnabled, rng);
   let bestValid: GeneratedMap | null = null;
   let bestFit = -Infinity;
   let validCandidates = 0;
   const needsSearch = chestDifficulty !== "RANDOM" || funLevel !== "ANY";
-  const desiredValidCandidates = chestDifficulty === "BRUTAL" ? 260 : needsSearch ? 180 : 1;
-  const minCandidatesBeforeStop = chestDifficulty === "BRUTAL" ? 30 : 20;
+  const hasBoss = resolvedBossChoice !== "NONE";
+  const desiredValidCandidates = !needsSearch ? 1 : hasBoss ? (chestDifficulty === "BRUTAL" ? 60 : 35) : (chestDifficulty === "BRUTAL" ? 260 : 180);
+  const minCandidatesBeforeStop = !needsSearch ? 1 : hasBoss ? (chestDifficulty === "BRUTAL" ? 10 : 5) : (chestDifficulty === "BRUTAL" ? 30 : 20);
   const effectiveMinWalls = exactWalls ?? minWalls;
   const effectiveMaxWalls = exactWalls ?? maxWalls;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const { objects, resolvedBoss } = placeBaseObjects(rng, resolvedMonsters, resolvedTraps, height, profile.chestCount, challengeType, bossSelection, kickstarterEnabled);
+      const { objects, resolvedBoss } = placeBaseObjects(rng, resolvedMonsters, resolvedTraps, height, profile.chestCount, challengeType, resolvedBossChoice, kickstarterEnabled);
+      if (!allowAdjacentGoals && !goalsAreNotAdjacent(objects, height)) continue;
       const wallCount = exactWalls ?? rng.randInt(minWalls, maxWalls);
       const regularWalls = placeWalls(rng, objects, wallCount, height);
       const weirdWallMap = placeWeirdWalls(rng, weirdSelection, objects, regularWalls, height, chestDifficulty, chooseSecretDoorPocketPreference(resolvedSeed));

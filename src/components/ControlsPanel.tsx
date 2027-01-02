@@ -186,6 +186,8 @@ export default function ControlsPanel({ onGenerate, isGenerating, currentSeed, s
       setTerrainEnabled((prev) => prev ? false : prev);
       setWeirdWalls((prev) => prev === 'NONE' ? prev : 'NONE');
       setBossMonster((prev) => prev === 'NONE' ? prev : 'NONE');
+    } else if (!nextKickstarterEnabled) {
+      setBossMonster((prev) => prev === 'PEDE' ? 'NONE' : prev);
     }
   };
 
